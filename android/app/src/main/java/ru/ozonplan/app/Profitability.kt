@@ -16,6 +16,8 @@ import java.math.RoundingMode
 import java.security.MessageDigest
 import java.time.LocalDate
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,7 +25,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -45,6 +50,11 @@ internal fun currency(cents: Long): String = groupThousands(BigDecimal.valueOf(c
 
 internal fun effectiveTarget(global: Long?, individual: Long?): Long? = individual?.takeIf { it in 0..100000000000L } ?: global
 
+internal fun orderDate(value: String?, timezone: String): String = runCatching {
+    java.time.OffsetDateTime.parse(requireNotNull(value)).atZoneSameInstant(java.time.ZoneId.of(timezone))
+        .format(java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"))
+}.getOrDefault("Дата не передана Ozon")
+
 internal fun minimumPriceRubles(cost: Long?, target: Long?, basis: JSONObject): Long? = runCatching {
     require(cost != null && cost > 0 && target != null && target >= 0 && basis.getBoolean("complete"))
     val n = basis.getLong("units").toBigDecimal()
@@ -63,14 +73,13 @@ internal fun minimumPriceRubles(cost: Long?, target: Long?, basis: JSONObject): 
 internal data class ProfitRow(val id: String, val offer: String, val name: String,
     val ordered: Long, val redeemed: Long, val returned: Long,
     val revenue: Long, val fees: Long, val cost: Long?,
-    val buyerPaid: Long? = null, val points: Long? = null, val subsidy: Long? = null) {
+    val buyerPaid: Long? = null, val points: Long? = null, val subsidy: Long? = null,
+    val averageFee: Long? = null) {
     val profit: Long? get() = cost?.let { revenue - fees - it * (redeemed - returned) }
     val margin: String? get() = profit?.takeIf { revenue > 0 }?.let {
         BigDecimal.valueOf(it).multiply(BigDecimal(100)).divide(BigDecimal.valueOf(revenue), 2, RoundingMode.HALF_UP).toPlainString() + " %"
     }
     val costThreshold: Long? get() = cost?.let { unitCost -> averageFee?.let { it + unitCost } }
-    val averageFee: Long? get() = if (ordered == 0L) null else
-        BigDecimal.valueOf(fees).divide(BigDecimal.valueOf(ordered), 0, RoundingMode.HALF_UP).longValueExact()
 }
 
 internal fun parseProfitRows(json: JSONObject): List<ProfitRow> {
@@ -83,7 +92,9 @@ internal fun parseProfitRows(json: JSONObject): List<ProfitRow> {
             if (r.isNull("cost_cents")) null else r.getLong("cost_cents"),
             if (r.has("buyer_paid_cents")) r.getLong("buyer_paid_cents") else null,
             if (r.has("discount_points_cents")) r.getLong("discount_points_cents") else null,
-            if (r.has("ozon_subsidy_cents")) r.getLong("ozon_subsidy_cents") else null)
+            if (r.has("ozon_subsidy_cents")) r.getLong("ozon_subsidy_cents") else null,
+            if (json.optString("average_fee_basis") == "completed_units" && !r.isNull("average_fee_cents"))
+                r.getLong("average_fee_cents") else null)
     }
 }
 
@@ -164,6 +175,11 @@ internal class ProfitabilityViewModel(app: Application) : AndroidViewModel(app) 
             }
         }
     }
+    suspend fun recentOrders(productId: String, before: String, limit: Int): JSONObject = withContext(Dispatchers.IO) {
+        val id = android.net.Uri.encode(productId)
+        JSONObject(serverRequest(mutable.value.server,
+            "/api/v1/profitability/recent-orders?product_id=$id&before=$before&limit=$limit"))
+    }
     fun saveCost(id: String, cents: Long, onSaved: () -> Unit) {
         val before = mutable.value
         if (before.saving || before.loading) return
@@ -188,20 +204,208 @@ internal class ProfitabilityViewModel(app: Application) : AndroidViewModel(app) 
 internal fun totalProfit(rows: List<ProfitRow>, unboundExpenses: Long = 0L): Long =
     rows.sumOf { it.profit ?: 0L } - unboundExpenses
 
+private enum class ProfitGroup(val label: String, val tint: Color, val textColor: Color) {
+    PROFIT("Прибыльные", Color(0xFFEEF8F0), Color(0xFF146333)),
+    NO_PROFIT("Неприбыльные", Color(0xFFFFF1EF), Color(0xFF9A3027)),
+    UNKNOWN("Без расчёта прибыли", Color(0xFFF2F4F8), Color(0xFF47536A));
+
+    companion object {
+        fun forProfit(profit: Long?) = when {
+            profit == null -> UNKNOWN
+            profit > 0 -> PROFIT
+            else -> NO_PROFIT
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ProfitabilityScreen(server: String, onBack: () -> Unit, model: ProfitabilityViewModel = viewModel()) {
-    BackHandler(onBack = onBack)
     val state by model.state.collectAsStateWithLifecycle()
     LaunchedEffect(server) { model.connect(server) }
     var editId by rememberSaveable { mutableStateOf<String?>(null) }
     var costText by rememberSaveable { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
     val preferences = model.getApplication<Application>().getSharedPreferences("minimum-price", 0)
-    var targetProfit by rememberSaveable { mutableStateOf(preferences.getString("target", "200") ?: "200") }
+    var targetCents by rememberSaveable { mutableStateOf(costCents(preferences.getString("target", "200") ?: "200")) }
+    var targetProfit by rememberSaveable { mutableStateOf(wholeRublesInput(targetCents)) }
     var individualTargets by remember(server) { mutableStateOf(preferences.getString("targets:$server", "{}") ?: "{}") }
     var targetEditId by rememberSaveable { mutableStateOf<String?>(null) }
     var targetText by rememberSaveable { mutableStateOf("") }
     val targetValues = runCatching { JSONObject(individualTargets) }.getOrElse { JSONObject() }
+    val report = state.report?.let { JSONObject(it) }
+    val rows = report?.let(::parseProfitRows).orEmpty()
+    var collapsedGroups by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var showReportOptions by rememberSaveable { mutableStateOf(false) }
+    var showCalendar by rememberSaveable { mutableStateOf(false) }
+    var recentId by rememberSaveable(server) { mutableStateOf<String?>(null) }
+    var recentLimit by rememberSaveable(server) { mutableStateOf("3") }
+    val recentPrefs = androidx.compose.ui.platform.LocalContext.current
+        .getSharedPreferences("profitability-recent", android.content.Context.MODE_PRIVATE)
+    val recentScope = rememberCoroutineScope()
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    var recentResult by remember(server, recentId) { mutableStateOf<JSONObject?>(null) }
+    var recentError by remember(server, recentId) { mutableStateOf<String?>(null) }
+    var recentLoading by remember(server, recentId) { mutableStateOf(false) }
+    var recentJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    if (showCalendar) {
+        val today = LocalDate.now(java.time.ZoneId.of("Europe/Moscow"))
+        val earliest = today.minusDays(364)
+        val dayMillis = 86_400_000L
+        val selected = rememberDateRangePickerState(
+            initialSelectedStartDateMillis = state.from.takeIf { state.valid }?.let { LocalDate.parse(it).toEpochDay() * dayMillis },
+            initialSelectedEndDateMillis = state.to.takeIf { state.valid }?.let { LocalDate.parse(it).toEpochDay() * dayMillis },
+            yearRange = earliest.year..today.year,
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+                    LocalDate.ofEpochDay(Math.floorDiv(utcTimeMillis, dayMillis)) in earliest..today
+            }
+        )
+        DatePickerDialog(
+            onDismissRequest = { showCalendar = false },
+            confirmButton = {
+                TextButton(enabled = selected.selectedStartDateMillis != null && selected.selectedEndDateMillis != null,
+                    onClick = {
+                        val start = LocalDate.ofEpochDay(Math.floorDiv(requireNotNull(selected.selectedStartDateMillis), dayMillis))
+                        val end = LocalDate.ofEpochDay(Math.floorDiv(requireNotNull(selected.selectedEndDateMillis), dayMillis))
+                        model.dates(start.toString(), end.toString())
+                        showCalendar = false
+                    }) { Text("Применить") }
+            },
+            dismissButton = { TextButton(onClick = { showCalendar = false }) { Text("Отмена") } }
+        ) {
+            DateRangePicker(state = selected, title = { Text("Период продаж", Modifier.padding(16.dp)) },
+                showModeToggle = false, modifier = Modifier.height(420.dp))
+        }
+    }
+    val reportUiState = rememberSaveableStateHolder()
+    var orderDetail by rememberSaveable(server) { mutableStateOf<String?>(null) }
+    var orderTimezone by rememberSaveable(server) { mutableStateOf("Europe/Moscow") }
+    fun openOrder(order: JSONObject, timezone: String) {
+        orderTimezone = timezone
+        orderDetail = order.toString()
+    }
+    orderDetail?.let { raw ->
+        val order = JSONObject(raw)
+        val date = order.optString("created_at").takeIf { it != "null" }
+        AlertDialog(onDismissRequest = { orderDetail = null },
+            title = { Text("Отправление ${order.getString("posting_number")}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val label = if (order.optString("date_source") == "in_process_at") "В обработке с" else "Дата создания"
+                    Text("$label · ${orderDate(date, orderTimezone)}")
+                    Text("${order.getString("scheme")} · ${groupThousands(order.getLong("quantity").toString())} шт.")
+                }
+            }, confirmButton = { TextButton(onClick = { orderDetail = null }) { Text("Назад") } })
+    }
+    val reportListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val recentRow = rows.find { it.id == recentId }
+    BackHandler(enabled = recentRow == null, onBack = onBack)
+    if (recentRow != null && report != null) {
+        val before = report.getString("date_from")
+        fun closeRecent() {
+            recentJob?.cancel()
+            recentId = null
+        }
+        BackHandler(onBack = ::closeRecent)
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text("Заказы до периода") },
+                    navigationIcon = { TextButton(onClick = ::closeRecent) { Text("Закрыть") } }
+                )
+            }
+        ) { padding ->
+            Column(
+                Modifier.fillMaxSize().padding(padding).imePadding()
+                    .verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                    Text("${recentRow.name} · до $before")
+                    OutlinedTextField(recentLimit, { if (it.length <= 3 && it.all(Char::isDigit)) recentLimit = it },
+                        label = { Text("Количество заказов") }, singleLine = true, enabled = !recentLoading,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                Button(enabled = !recentLoading && recentLimit.toIntOrNull() in 1..100, onClick = {
+                    focusManager.clearFocus()
+                    val limit = recentLimit.toInt()
+                    recentPrefs.edit().putInt("$server|${recentRow.id}", limit).apply()
+                    recentLoading = true
+                    recentError = null
+                    recentResult = null
+                    recentJob = recentScope.launch {
+                        try {
+                            val result = model.recentOrders(recentRow.id, before, limit)
+                            val bases = result.optJSONArray("minimum_price_bases")
+                            if (bases != null && (0 until bases.length()).any { bases.getJSONObject(it).optBoolean("complete") }) {
+                                recentPrefs.edit().putString("basis:$server|${recentRow.id}", bases.toString()).apply()
+                            }
+                            recentResult = result
+                        }
+                        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (e: Exception) { recentError = e.message ?: "Не удалось получить заказы" }
+                        finally { recentLoading = false }
+                    }
+                }) { Text("Найти") }
+                    if (recentLoading) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text("Проверяем историю FBO и FBS…")
+                    }
+                    recentError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    recentResult?.let { result ->
+                        val found = result.getJSONArray("orders")
+                        val summary = if (found.length() == 0) "Заказы не найдены" else "Найдено ${found.length()}"
+                        Text("$summary · история с ${result.getString("searched_from")}")
+                        if (result.optBoolean("used_earlier_orders")) Text("По последним заказам начислений пока нет. Использованы более ранние.")
+                        result.optJSONObject("profitability")?.let { figures ->
+                            Text("Рентабельность последних заказов", fontWeight = FontWeight.Bold)
+                            Text("Начисления получены по ${figures.getInt("orders_with_accruals")} из ${found.length()} отправлений")
+                            Text("Выкуплено ${figures.getInt("redeemed")} · возвращено ${figures.getInt("returned")}")
+                            Text("Выручка: ${currency(figures.getLong("revenue_cents"))} · удержания: ${currency(figures.getLong("fees_cents"))}")
+                            val average = if (figures.optString("average_fee_basis") == "completed_units" && !figures.isNull("average_fee_cents"))
+                                currency(figures.getLong("average_fee_cents")) else "—"
+                            Text("Средние удержания на завершённую единицу: $average")
+                            if (figures.isNull("profit_cents")) Text("Задайте себестоимость для расчёта прибыли")
+                            else {
+                                Text("Прибыль: ${currency(figures.getLong("profit_cents"))}", fontWeight = FontWeight.SemiBold)
+                                if (!figures.isNull("margin_percent")) Text("Маржа: ${figures.getString("margin_percent")}%")
+                            }
+                        } ?: if (found.length() > 0) {
+                            Text(result.optString("finance_warning").takeUnless { it.isBlank() || it == "null" }
+                                ?: "Начисления по этим заказам пока не найдены")
+                        } else Unit
+                        if (found.length() > 0) {
+                            val cost = result.optJSONObject("profitability")?.let { figures ->
+                                if (figures.isNull("cost_cents")) null else figures.getLong("cost_cents")
+                            }
+                            val target = effectiveTarget(targetCents,
+                                if (targetValues.has(recentRow.id)) targetValues.optLong(recentRow.id, -1) else null)
+                            val bases = result.optJSONArray("minimum_price_bases")
+                            val minimums = (0 until (bases?.length() ?: 0)).mapNotNull { i ->
+                                val basis = requireNotNull(bases).getJSONObject(i)
+                                minimumPriceRubles(cost, target, basis)?.let { basis.getString("scheme") to it }
+                            }
+                            minimums.forEach { (scheme, amount) ->
+                                Text("Минимальная цена $scheme: ${groupThousands(amount.toString())} ₽", fontWeight = FontWeight.SemiBold)
+                            }
+                            if (minimums.isEmpty()) {
+                                val reason = when {
+                                    result.optBoolean("minimum_price_excluded") -> "товар исключён из расчёта"
+                                    !result.isNull("minimum_price_warning") -> result.getString("minimum_price_warning")
+                                    else -> "недостаточно данных"
+                                }
+                                Text("Минимальная цена: $reason")
+                            }
+                        }
+                        for (i in 0 until found.length()) {
+                            val order = found.getJSONObject(i)
+                            val timezone = result.getString("timezone")
+                            ShipmentButton(order, timezone) { openOrder(order, timezone) }
+                        }
+                    }
+            }
+        }
+        return
+    }
     fun individualTarget(id: String): Long? = if (targetValues.has(id)) runCatching { targetValues.getLong(id) }.getOrNull() else null
     fun saveIndividual(id: String, value: Long?) {
         val updated = JSONObject(targetValues.toString())
@@ -210,129 +414,199 @@ internal fun ProfitabilityScreen(server: String, onBack: () -> Unit, model: Prof
         preferences.edit().putString("targets:$server", individualTargets).apply()
         targetEditId = null
     }
-    val report = state.report?.let { JSONObject(it) }
-    val rows = report?.let(::parseProfitRows).orEmpty()
-    Scaffold(bottomBar = { Text("© ESI.Company · ${BuildConfig.VERSION_NAME}", Modifier.navigationBarsPadding().padding(12.dp)) }) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item {
-                TextButton(onClick = onBack) { Text("← План поставок") }
-                Text("Рентабельность", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                OutlinedTextField(targetProfit, {
-                    targetProfit = it
-                    if (costCents(it) != null) preferences.edit().putString("target", it).apply()
-                }, label = { Text("Желаемая прибыль на штуку, ₽") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    isError = costCents(targetProfit) == null, modifier = Modifier.fillMaxWidth())
-                Text("Минимум — цена продавца после его акций, до скидок Ozon. Производство и налоги уже в себестоимости. Упаковка, отказы и отключённые программы не добавляются. Средняя логистика успешных продаж не гарантирует прибыль на любом маршруте. Эквайринг — оценка API; кросс-докинг поровну на единицу FBO — допущение. Цены Ozon не меняются.", style = MaterialTheme.typography.bodySmall)
-                report?.optString("minimum_price_warning")?.takeIf { it.isNotBlank() && it != "null" }?.let { Text(it) }
-                Text("Заказы FBO + FBS — по дате создания. Начисления по ним — до дня загрузки. Общие расходы — за выбранный период.", style = MaterialTheme.typography.bodySmall)
-                listOf(listOf("7", "14", "30"), listOf("60", "90")).forEach { periods ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        periods.forEach { days ->
-                            OutlinedButton(onClick = { model.days(days) }, enabled = !state.loading && !state.saving) { Text("$days дней") }
-                        }
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = {
-                        val today = LocalDate.now(java.time.ZoneId.of("Europe/Moscow"))
-                        model.dates(today.withDayOfMonth(1).toString(), today.toString())
-                    }, enabled = !state.loading && !state.saving) { Text("Текущий месяц") }
-                    TextButton(onClick = {
-                        val last = LocalDate.now(java.time.ZoneId.of("Europe/Moscow")).withDayOfMonth(1).minusDays(1)
-                        model.dates(last.withDayOfMonth(1).toString(), last.toString())
-                    }, enabled = !state.loading && !state.saving) { Text("Прошлый месяц") }
-                }
-                OutlinedTextField(state.daysInput, model::days, label = { Text("Период, дней") },
-                    supportingText = { Text("Отсчитывается назад от сегодня, включая сегодняшний день. Можно также задать даты вручную.") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true,
-                    enabled = !state.loading && !state.saving, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    isError = state.daysInput.isNotEmpty() && state.daysInput.toIntOrNull() !in 1..365)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(state.from, { model.dates(it, state.to) }, label = { Text("С даты") }, singleLine = true, modifier = Modifier.weight(1f), enabled = !state.loading)
-                    OutlinedTextField(state.to, { model.dates(state.from, it) }, label = { Text("По дату") }, singleLine = true, modifier = Modifier.weight(1f), enabled = !state.loading)
-                }
-                if (!state.valid) Text("Выберите от 1 до 365 дней, не позднее сегодня", color = MaterialTheme.colorScheme.error)
-                Button(onClick = { model.refresh() }, enabled = state.valid && !state.loading && !state.saving && server.isNotBlank(), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                    Text(if (state.loading) "Получаем заказы и начисления…" else "Обновить")
-                }
-                OutlinedButton(onClick = { model.refresh(true) }, enabled = state.valid && !state.loading && !state.saving, modifier = Modifier.fillMaxWidth()) { Text("Полная сверка") }
-                Text("Быстрое обновление проверяет последние 14 дней заново, старую историю использует до суток. Полная сверка получает все начисления заново.", style = MaterialTheme.typography.bodySmall)
-                if (state.loading) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text(state.progress + ". Если Ozon ограничит запросы, сервер подождёт и продолжит загрузку.", style = MaterialTheme.typography.bodySmall)
-                }
-                state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (report != null) {
-                    if (report.optString("accounting_basis") != "order_cash_v2") Text("Сохранён отчёт с другим принципом расчёта. Нажмите «Обновить».", color = MaterialTheme.colorScheme.error)
-                    Text("Отчёт: ${report.getString("date_from")} — ${report.getString("date_to")}")
-                    Text("Загружено: ${report.getString("fetched_at")}", style = MaterialTheme.typography.bodySmall)
-                    if (state.cached || report.optBoolean("stale")) Text("Показан сохранённый отчёт. Свежесть данных не подтверждена.", color = MaterialTheme.colorScheme.error)
-                    if (!report.isNull("warning")) Text(report.getString("warning"), style = MaterialTheme.typography.bodySmall)
-                    Text("В карточках учитываются только удержания с точной связью с заказом и SKU. Исключено из карточек строк: ${report.optInt("excluded_accruals")}. Налоги и внешние расходы не включены.", style = MaterialTheme.typography.bodySmall)
-                    Text("Выручка включает оплату покупателей и компенсации Ozon. Начисления после конца периода тоже учитываются, если относятся к выбранным заказам.", style = MaterialTheme.typography.bodySmall)
-                    Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Text("Заработано за период", style = MaterialTheme.typography.titleMedium)
-                            Text(currency(totalProfit(rows, if (report.optBoolean("expenses_complete")) report.getLong("unbound_expenses_cents") else 0L)),
-                                style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                            if (report.optBoolean("expenses_complete")) {
-                                Text("Прибыль товаров: ${currency(totalProfit(rows))}")
-                                Text("Общие расходы Ozon за период: ${currency(report.getLong("unbound_expenses_cents"))}", fontWeight = FontWeight.SemiBold)
-                                val expenses = report.getJSONArray("unbound_expenses")
-                                for (index in 0 until expenses.length()) {
-                                    val expense = expenses.getJSONObject(index)
-                                    Text("${expense.getString("name")}: ${currency(expense.getLong("amount_cents"))}", style = MaterialTheme.typography.bodySmall)
-                                }
-                                Text("Общие расходы вычтены полностью, включая товары без себестоимости. Период расходов — по дате начисления; возвраты расходов уменьшают сумму.", style = MaterialTheme.typography.bodySmall)
-                            } else {
-                                Text("Общие расходы ещё не загружены и не вычтены. Нажмите «Обновить».", color = MaterialTheme.colorScheme.error)
+    val groups = rows.filter { it.name.contains(query, true) || it.offer.contains(query, true) }
+        .groupBy { ProfitGroup.forProfit(it.profit) }
+    reportUiState.SaveableStateProvider("report") {
+        Scaffold(bottomBar = { Text("© ESI.Company · ${BuildConfig.VERSION_NAME}", Modifier.navigationBarsPadding().padding(12.dp)) }) { padding ->
+            LazyColumn(state = reportListState, modifier = Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item {
+                    TextButton(onClick = onBack) { Text("← План поставок") }
+                    Text("Рентабельность", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    report?.optString("minimum_price_warning")?.takeIf { it.isNotBlank() && it != "null" }?.let { Text(it) }
+                    listOf(listOf("7", "30", "90")).forEach { periods ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            periods.forEach { days ->
+                                OutlinedButton(onClick = { model.days(days) }, enabled = !state.loading && !state.saving) { Text("$days дней") }
                             }
-                            Text("Прибыль только по товарам с указанной себестоимостью. Учтено: ${rows.count { it.cost != null }} из ${rows.size}. Без себестоимости: ${rows.count { it.cost == null }}. Налоги и внешние расходы не включены.",
-                                style = MaterialTheme.typography.bodySmall)
                         }
                     }
-                    OutlinedTextField(query, { query = it }, label = { Text("Название или артикул") }, modifier = Modifier.fillMaxWidth())
-                } else if (!state.loading) Text("Выберите период и нажмите «Обновить». Себестоимость общая для всех пользователей.")
-            }
-            items(rows.filter { it.name.contains(query, true) || it.offer.contains(query, true) }, key = { it.id }) { row ->
-                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Text(row.name, fontWeight = FontWeight.Bold)
-                        Text(row.offer, style = MaterialTheme.typography.bodySmall)
-                        Text("Заказано: ${formatQuantity(row.ordered.toLong())} · Выкуплено: ${formatQuantity(row.redeemed.toLong())} · Возвращено: ${formatQuantity(row.returned.toLong())}")
-                        Text("Выручка с учётом возвратов: ${currency(row.revenue)}")
-                        row.buyerPaid?.let { Text("Оплата покупателей с возвратами: ${currency(it)}") }
+                    OutlinedTextField(state.daysInput, model::days, label = { Text("Период, дней") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true,
+                        enabled = !state.loading && !state.saving, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        isError = state.daysInput.isNotEmpty() && state.daysInput.toIntOrNull() !in 1..365)
+                    OutlinedButton(onClick = { showCalendar = true }, enabled = !state.loading && !state.saving,
+                        modifier = Modifier.fillMaxWidth()) { Text("Календарь · ${state.from} — ${state.to}") }
+                    if (!state.valid) Text("Выберите от 1 до 365 дней, не позднее сегодня", color = MaterialTheme.colorScheme.error)
+                    Button(onClick = { model.refresh() }, enabled = state.valid && !state.loading && !state.saving && server.isNotBlank(), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                        Text(if (state.loading) "Получаем заказы и начисления…" else "Обновить")
+                    }
+                    TextButton(onClick = { showReportOptions = !showReportOptions }) {
+                        Text(if (showReportOptions) "Скрыть настройки" else "Настройки отчёта")
+                    }
+                    if (showReportOptions) {
+                        OutlinedTextField(targetProfit, {
+                            if (isWholeRublesInput(it)) {
+                                targetProfit = it
+                                wholeRublesCents(it)?.let { amount ->
+                                    targetCents = amount
+                                    preferences.edit().putString("target", it).apply()
+                                }
+                            }
+                        }, label = { Text("Желаемая прибыль на штуку, ₽") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            isError = wholeRublesCents(targetProfit) == null, modifier = Modifier.fillMaxWidth())
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = {
+                                val today = LocalDate.now(java.time.ZoneId.of("Europe/Moscow"))
+                                model.dates(today.withDayOfMonth(1).toString(), today.toString())
+                            }, enabled = !state.loading && !state.saving) { Text("Текущий месяц") }
+                            TextButton(onClick = {
+                                val last = LocalDate.now(java.time.ZoneId.of("Europe/Moscow")).withDayOfMonth(1).minusDays(1)
+                                model.dates(last.withDayOfMonth(1).toString(), last.toString())
+                            }, enabled = !state.loading && !state.saving) { Text("Прошлый месяц") }
+                        }
+                        OutlinedButton(onClick = { model.refresh(true) },
+                            enabled = state.valid && !state.loading && !state.saving) { Text("Полная сверка") }
+                    }
+                    if (state.loading) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text(state.progress, style = MaterialTheme.typography.bodySmall)
+                    }
+                    state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    if (report != null) {
+                        if (report.optString("accounting_basis") != "order_cash_v2") Text("Сохранён отчёт с другим принципом расчёта. Нажмите «Обновить».", color = MaterialTheme.colorScheme.error)
+                        Text("Отчёт: ${report.getString("date_from")} — ${report.getString("date_to")}")
+                        Text("Загружено: ${report.getString("fetched_at")}", style = MaterialTheme.typography.bodySmall)
+                        if (state.cached || report.optBoolean("stale")) Text("Показан сохранённый отчёт. Свежесть данных не подтверждена.", color = MaterialTheme.colorScheme.error)
+                        if (!report.isNull("warning")) Text(report.getString("warning"), style = MaterialTheme.typography.bodySmall)
+                        val expensesComplete = report.optBoolean("expenses_complete")
+                        Card(Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFF1755E8),
+                                contentColor = Color.White)) {
+                            Column(Modifier.padding(16.dp)) {
+                                Text("Заработано за период", style = MaterialTheme.typography.titleMedium)
+                                Text(if (expensesComplete) currency(totalProfit(rows, report.getLong("unbound_expenses_cents"))) else "Не рассчитано",
+                                    style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Card(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                if (report.optBoolean("expenses_complete")) {
+                                    Text("Прибыль товаров: ${currency(totalProfit(rows))}")
+                                    Text("Общие расходы Ozon за период: ${currency(-report.getLong("unbound_expenses_cents"))}", fontWeight = FontWeight.SemiBold)
+                                    val expenses = report.getJSONArray("unbound_expenses")
+                                    for (index in 0 until expenses.length()) {
+                                        val expense = expenses.getJSONObject(index)
+                                        Text("${expense.getString("name")}: ${currency(expense.getLong("amount_cents"))}", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    Text("Общие расходы вычтены полностью, включая товары без себестоимости. Период расходов — по дате начисления; возвраты расходов уменьшают сумму.", style = MaterialTheme.typography.bodySmall)
+                                } else {
+                                    Text("Общие расходы ещё не загружены и не вычтены. Нажмите «Обновить».", color = MaterialTheme.colorScheme.error)
+                                }
+                                Text("Прибыль только по товарам с указанной себестоимостью. Учтено: ${rows.count { it.cost != null }} из ${rows.size}. Без себестоимости: ${rows.count { it.cost == null }}. Налоги и внешние расходы не включены.",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        OutlinedTextField(query, { query = it }, label = { Text("Название или артикул") }, modifier = Modifier.fillMaxWidth())
+                    } else if (!state.loading) Text("Выберите период и нажмите «Обновить». Себестоимость общая для всех пользователей.")
+                }
+                ProfitGroup.entries.forEach { group ->
+                    val groupedRows = groups[group].orEmpty()
+                    val collapsed = group.name in collapsedGroups
+                    if (groupedRows.isNotEmpty()) {
+                        item(key = "profit-group:${group.name}") {
+                            TextButton(onClick = {
+                                collapsedGroups = ArrayList(if (collapsed) collapsedGroups - group.name else collapsedGroups + group.name)
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Text("${group.label} · ${formatQuantity(groupedRows.size.toLong())} ${if (collapsed) "▸" else "▾"}",
+                                    color = group.textColor, style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    items(if (collapsed) emptyList() else groupedRows, key = { it.id }) { row ->
+                        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = group.tint)) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                var expanded by rememberSaveable(row.id) { mutableStateOf(false) }
+                                TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(row.name, fontWeight = FontWeight.Bold)
+                                            Text(row.offer, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                        Text(row.profit?.let { (if (it > 0) "+" else "") + currency(it) } ?: "—",
+                                            color = group.textColor, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                if (expanded) {
+                                    var showFinancialDetails by rememberSaveable { mutableStateOf(false) }
+                                    TextButton(onClick = { showFinancialDetails = !showFinancialDetails }) {
+                                        Text(if (showFinancialDetails) "Скрыть показатели" else "Продажи и удержания")
+                                    }
+                                    if (showFinancialDetails) {
+                                        Text("Заказано: ${formatQuantity(row.ordered.toLong())} · Выкуплено: ${formatQuantity(row.redeemed.toLong())} · Возвращено: ${formatQuantity(row.returned.toLong())}")
+                                        Text("Выручка Ozon с учётом возвратов: ${currency(row.revenue)}")
+                                        row.buyerPaid?.let { Text("Оплата покупателей с возвратами: ${currency(it)}") }
 
-                        row.subsidy?.let { Text("Доплаты Ozon с возвратами: ${currency(it)}") }
-                        Text("Удержания Ozon: ${currency(row.fees)}")
-                        Text("Средние удержания на заказанную единицу: ${row.averageFee?.let(::currency) ?: "—"}")
-                        TextButton(onClick = { editId = row.id; costText = row.cost?.let { BigDecimal.valueOf(it, 2).toPlainString() } ?: "" }, enabled = !state.saving && !state.loading) {
-                            Text("Себестоимость: ${row.cost?.let(::currency) ?: "не задана"} · Изменить")
+                                        row.subsidy?.let { Text("Доплаты Ozon с возвратами: ${currency(it)}") }
+                                        Text("Удержания Ozon: ${currency(row.fees)}")
+                                        Text("Выручка магазина: ${currency(row.revenue - row.fees)}")
+                                        Text("Средние удержания на завершённую единицу: ${row.averageFee?.let(::currency) ?: "—"}")
+                                    }
+                                    TextButton(onClick = { editId = row.id; costText = wholeRublesInput(row.cost) }, enabled = !state.saving && !state.loading) {
+                                        Text("Себестоимость: ${row.cost?.let(::currency) ?: "не задана"} · Изменить")
+                                    }
+                                    Text("Порог стоимости: ${row.costThreshold?.let(::currency) ?: "—"}", fontWeight = FontWeight.SemiBold)
+                                    val chosenTarget = effectiveTarget(targetCents, individualTarget(row.id))
+                                    TextButton(onClick = {
+                                        targetEditId = row.id
+                                        targetText = wholeRublesInput(chosenTarget)
+                                    }) {
+                                        Text("Желаемая прибыль / шт.: ${chosenTarget?.let(::currency) ?: "—"} · ${if (individualTarget(row.id) != null) "индивидуальная" else "общая"} · Изменить")
+                                    }
+                                    val sourceRows = report?.getJSONArray("rows")
+                                    val priceRow = sourceRows?.let { source -> (0 until source.length()).map { source.getJSONObject(it) }.find { it.getString("product_id") == row.id } }
+                                    var showOrders by rememberSaveable { mutableStateOf(false) }
+                                    val orderItems = priceRow?.optJSONArray("orders")
+                                    TextButton(onClick = {
+                                        focusManager.clearFocus()
+                                        recentLimit = recentPrefs.getInt("$server|${row.id}", 3).toString()
+                                        recentId = row.id
+                                    }) { Text("Заказы до периода") }
+                                    if (row.ordered > 0L) TextButton(onClick = { showOrders = !showOrders }) { Text("Заказы и даты ${if (showOrders) "▴" else "▾"}") }
+                                    if (showOrders) {
+                                        if (orderItems == null) Text("Обновите отчёт, чтобы загрузить даты заказов.")
+                                        else if (orderItems.length() == 0) Text("Заказов за период нет.")
+                                        else {
+                                            Text("Дата создания · ${report?.optString("timezone", "Europe/Moscow")}", style = MaterialTheme.typography.bodySmall)
+                                            for (i in 0 until orderItems.length()) {
+                                                val order = orderItems.getJSONObject(i)
+                                                val timezone = report?.optString("timezone", "Europe/Moscow") ?: "Europe/Moscow"
+                                                ShipmentButton(order, timezone) { openOrder(order, timezone) }
+                                            }
+                                        }
+                                    }
+                                    val bases = priceRow?.optJSONArray("minimum_price_bases")
+                                    if (priceRow?.optBoolean("minimum_price_excluded") == true) {
+                                        Text("Минимальная цена: исключено из расчёта")
+                                    } else if (bases == null || bases.length() == 0) {
+                                        Text("Минимальная цена: Недостаточно данных")
+                                    } else for (i in 0 until bases.length()) {
+                                        val basis = bases.getJSONObject(i)
+                                        val minimum = minimumPriceRubles(row.cost, chosenTarget, basis)
+                                        val pending = basis.optLong("pending_units")
+                                        if (pending > 0) Text("Без подтверждённой логистики: $pending шт. пропущено",
+                                            style = MaterialTheme.typography.bodySmall)
+                                        Text("Минимальная цена ${basis.optString("scheme")}: ${minimum?.let { groupThousands(it.toString()) + " ₽" } ?: "Недостаточно данных"}", fontWeight = FontWeight.Bold)
+                                        Text("${basis.optLong("units")} успешных шт. · комиссия ${basis.optString("commission_rate").toBigDecimalOrNull()?.multiply(BigDecimal(100))}% · эквайринг ≈ ${basis.optString("acquiring_rate").toBigDecimalOrNull()?.multiply(BigDecimal(100))}%", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    Text("Прибыль: ${row.profit?.let(::currency) ?: "задайте себестоимость"}",
+                                        color = group.textColor, fontWeight = FontWeight.Bold)
+                                    Text("Маржинальность: ${row.margin ?: "—"}")
+                                }
+                            }
                         }
-                        Text("Порог стоимости: ${row.costThreshold?.let(::currency) ?: "—"}", fontWeight = FontWeight.SemiBold)
-                        val chosenTarget = effectiveTarget(costCents(targetProfit), individualTarget(row.id))
-                        TextButton(onClick = {
-                            targetEditId = row.id
-                            targetText = chosenTarget?.let { BigDecimal.valueOf(it, 2).toPlainString() } ?: ""
-                        }) {
-                            Text("Желаемая прибыль / шт.: ${chosenTarget?.let(::currency) ?: "—"} · ${if (individualTarget(row.id) != null) "индивидуальная" else "общая"} · Изменить")
-                        }
-                        val sourceRows = report?.getJSONArray("rows")
-                        val priceRow = sourceRows?.let { source -> (0 until source.length()).map { source.getJSONObject(it) }.find { it.getString("product_id") == row.id } }
-                        val bases = priceRow?.optJSONArray("minimum_price_bases")
-                        if (priceRow?.optBoolean("minimum_price_excluded") == true) {
-                            Text("Минимальная цена: исключено из расчёта")
-                        } else if (bases == null || bases.length() == 0) {
-                            Text("Минимальная цена: Недостаточно данных")
-                        } else for (i in 0 until bases.length()) {
-                            val basis = bases.getJSONObject(i)
-                            val minimum = minimumPriceRubles(row.cost, chosenTarget, basis)
-                            Text("Минимальная цена ${basis.optString("scheme")}: ${minimum?.let { groupThousands(it.toString()) + " ₽" } ?: "Недостаточно данных"}", fontWeight = FontWeight.Bold)
-                            Text("${basis.optLong("units")} успешных шт. · комиссия ${basis.optString("commission_rate").toBigDecimalOrNull()?.multiply(BigDecimal(100))}% · эквайринг ≈ ${basis.optString("acquiring_rate").toBigDecimalOrNull()?.multiply(BigDecimal(100))}%", style = MaterialTheme.typography.bodySmall)
-                        }
-                        Text("Прибыль: ${row.profit?.let(::currency) ?: "задайте себестоимость"}", fontWeight = FontWeight.Bold)
-                        Text("Маржинальность: ${row.margin ?: "—"}")
                     }
                 }
             }
@@ -344,13 +618,16 @@ internal fun ProfitabilityScreen(server: String, onBack: () -> Unit, model: Prof
             Column {
                 Text(targetRow.name)
                 Text("Индивидуальное значение заменяет общее только для этого товара. Сохраняется на этом устройстве.")
-                OutlinedTextField(targetText, { targetText = it }, label = { Text("Рубли") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true,
-                    isError = costCents(targetText) == null)
+                OutlinedTextField(targetText, { if (isWholeRublesInput(it)) targetText = it }, label = { Text("Рубли") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true,
+                    isError = wholeRublesCents(targetText) == null)
                 TextButton(onClick = { saveIndividual(targetRow.id, null) }) { Text("Использовать общее значение") }
             }
         }, confirmButton = {
-            TextButton(onClick = { costCents(targetText)?.let { saveIndividual(targetRow.id, it) } }, enabled = costCents(targetText) != null) { Text("Сохранить") }
+            TextButton(onClick = { wholeRublesCents(targetText)?.let { amount ->
+                val previous = individualTarget(targetRow.id)
+                saveIndividual(targetRow.id, if (targetText == wholeRublesInput(previous)) previous else amount)
+            } }, enabled = wholeRublesCents(targetText) != null) { Text("Сохранить") }
         }, dismissButton = { TextButton(onClick = { targetEditId = null }) { Text("Отмена") } })
     val editRow = rows.find { it.id == editId }
     if (editRow != null) AlertDialog(onDismissRequest = { if (!state.saving) editId = null },
@@ -358,10 +635,26 @@ internal fun ProfitabilityScreen(server: String, onBack: () -> Unit, model: Prof
             Column {
                 Text(editRow.name)
                 Text("Общее значение для всех пользователей и всех периодов. Применяется последняя сохранённая себестоимость.")
-                OutlinedTextField(costText, { costText = it }, label = { Text("Рубли") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), enabled = !state.saving, isError = costCents(costText) == null)
+                OutlinedTextField(costText, { if (isWholeRublesInput(it)) costText = it }, label = { Text("Рубли") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), enabled = !state.saving, isError = wholeRublesCents(costText) == null)
                 state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         }, confirmButton = {
-            TextButton(onClick = { costCents(costText)?.let { model.saveCost(editRow.id, it) { editId = null } } }, enabled = costCents(costText) != null && !state.saving) { Text(if (state.saving) "Сохраняем…" else "Сохранить для всех") }
+            TextButton(onClick = { wholeRublesCents(costText)?.let { amount ->
+                if (costText == wholeRublesInput(editRow.cost)) editId = null
+                else model.saveCost(editRow.id, amount) { editId = null }
+            } }, enabled = wholeRublesCents(costText) != null && !state.saving) { Text(if (state.saving) "Сохраняем…" else "Сохранить для всех") }
         }, dismissButton = { TextButton(onClick = { editId = null }, enabled = !state.saving) { Text("Отмена") } })
+}
+
+@Composable
+private fun ShipmentButton(order: JSONObject, timezone: String, onClick: () -> Unit) {
+    TextButton(onClick = onClick) {
+        Column {
+            Text("Отправление ${order.getString("posting_number")}")
+            val date = order.optString("created_at").takeIf { it != "null" }
+            val label = if (order.optString("date_source") == "in_process_at") "В обработке с " else ""
+            Text("$label${orderDate(date, timezone)} · ${order.getString("scheme")} · ${groupThousands(order.getLong("quantity").toString())} шт.",
+                style = MaterialTheme.typography.bodySmall)
+        }
+    }
 }

@@ -241,7 +241,7 @@ def test_warehouse_inventory_is_grouped_by_product_and_cluster():
 
 
 @pytest.mark.asyncio
-async def test_detailed_fbo_and_fbs_warehouse_inventory():
+async def test_fbo_inventory_groups_active_transit_by_destination():
     client = ForecastOzonClient("test", "test", "Europe/Moscow")
 
     async def post(endpoint, body):
@@ -255,34 +255,37 @@ async def test_detailed_fbo_and_fbs_warehouse_inventory():
                 {"sku": 20, "warehouse_name": "Пустой", "free_to_sell_amount": 0,
                  "promised_amount": 0, "reserved_amount": 0},
             ]}}
+        if endpoint == "/v3/supply-order/list":
+            return {"order_ids": ["1"], "last_id": ""}
+        if endpoint == "/v3/supply-order/get":
+            return {"orders": [{"order_id": 1, "supplies": [
+                {"supply_id": 1, "bundle_id": "crossdock", "state": "IN_TRANSIT",
+                 "macrolocal_cluster_id": 4039},
+                {"supply_id": 2, "bundle_id": "direct", "state": "IN_TRANSIT",
+                 "storage_warehouse": {"warehouse_id": 99}},
+            ]}]}
+        if endpoint == "/v1/supply-order/bundle":
+            if body["bundle_ids"] == ["crossdock"]:
+                return {"items": [{"sku": 10, "quantity": 8}], "has_next": False}
+            assert body["bundle_ids"] == ["direct"]
+            return {"items": [{"sku": 10, "quantity": 3}], "has_next": False}
         if endpoint == "/v1/cluster/list":
             assert body == {"cluster_type": "CLUSTER_TYPE_OZON"}
             return {"clusters": [{"name": "Москва", "logistic_clusters": [{"warehouses": [
-                {"name": "FBO Москва 1", "type": "FULL_FILLMENT"},
+                {"name": "FBO Москва 1", "warehouse_id": 99, "type": "FULL_FILLMENT"},
                 {"name": "FBO Москва 2", "type": "FULL_FILLMENT"},
-            ]}]}]}
-        assert endpoint == "/v2/product/info/stocks-by-warehouse/fbs"
-        assert body == {"sku": ["10", "20"], "limit": 1000}
-        return {"products": [
-            {"sku": 10, "warehouse_name": "FBS Основной", "present": 3,
-             "reserved": 1, "free_stock": 2},
-            {"sku": 20, "warehouse_name": "FBS Пустой", "present": 0,
-             "reserved": 0, "free_stock": 0},
-        ], "has_next": False, "cursor": ""}
+            ]}]}, {"name": "Казань", "id": 42, "macrolocal_cluster_id": 4039,
+                   "logistic_clusters": []}]}
+        raise AssertionError(endpoint)
 
     client._post = AsyncMock(side_effect=post)
-    result = await client.get_warehouse_inventory([
-        Product("1", "A", "Первый", frozenset({"10"})),
-        Product("2", "B", "Второй", frozenset({"20"})),
-    ])
-    assert result == [
-        WarehouseInventory("10", "Москва", "FBO", 8, 4),
-        WarehouseInventory("10", "Москва", "FBO", 2, 1),
-    ]
-    grouped = combine_warehouse_rows([Product("1", "A", "Первый", frozenset({"10"}))], result)
-    assert [(row.warehouse_name, row.stock, row.in_transit) for row in grouped[0].warehouses] == [
-        ("Москва", 10, 5),
-    ]
+    products = [Product("1", "P0003", "Подстаканник", frozenset({"10"}))]
+    result = await client.get_warehouse_inventory(products)
+    grouped = combine_warehouse_rows(products, result)
+    assert {row.warehouse_name: (row.stock, row.in_transit) for row in grouped[0].warehouses} == {
+        "Москва": (10, 3),
+        "Казань": (0, 8),
+    }
     await client.close()
 
 
@@ -435,7 +438,7 @@ async def test_fbo_inventory_pagination_ignores_fbs_without_supplies():
                     }
                 ],
                 "cursor": "next",
-                "total": 2,
+                "total_items": 2,
             }
         return {
             "items": [
@@ -453,7 +456,7 @@ async def test_fbo_inventory_pagination_ignores_fbs_without_supplies():
                 }
             ],
             "cursor": "",
-            "total": 2,
+            "total_items": 2,
         }
 
     client._post = AsyncMock(side_effect=post)
@@ -659,8 +662,8 @@ def test_public_update_metadata_and_apk(tmp_path):
         info = http.get("/api/v1/update")
         assert info.status_code == 200
         assert info.json() == {
-            "version_code": 38,
-            "version_name": "0.8.2",
+            "version_code": 60,
+            "version_name": "0.8.24",
             "size_bytes": len(b"signed-apk-test"),
             "sha256": hashlib.sha256(b"signed-apk-test").hexdigest(),
         }
@@ -704,8 +707,8 @@ async def test_catalog_pagination_and_sku_aliases():
     client = ForecastOzonClient("test", "test", "Europe/Moscow")
     client._post = AsyncMock(
         side_effect=[
-            {"result": {"items": [{"product_id": 1}], "total": 2, "last_id": "next"}},
-            {"result": {"items": [{"product_id": 2}], "total": 2, "last_id": "end"}},
+            {"result": {"items": [{"product_id": 1}], "total_items": 2, "total": 1, "last_id": "next"}},
+            {"result": {"items": [{"product_id": 2}], "total_items": 2, "last_id": "end"}},
             {
                 "items": [
                     {"id": 1, "offer_id": "a", "name": "A", "sku": 10, "sources": [{"sku": 11}]},

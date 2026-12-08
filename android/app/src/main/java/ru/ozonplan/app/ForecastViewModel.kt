@@ -180,7 +180,7 @@ class ForecastViewModel(application: Application) : AndroidViewModel(application
         val address = mutable.value.server.takeIf { it.isNotBlank() } ?: return
         val now = android.os.SystemClock.elapsedRealtime()
         if (updateJob?.isActive == true || (!force && lastUpdateCheck != 0L &&
-                now - lastUpdateCheck < 6 * 60 * 60 * 1000L)) return
+                now - lastUpdateCheck < 15_000L)) return
         lastUpdateCheck = now
         val epoch = updateEpoch
         updateJob = viewModelScope.launch {

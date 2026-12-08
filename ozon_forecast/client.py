@@ -62,6 +62,15 @@ def nonnegative_int(value: Any, field: str) -> int:
     return result
 
 
+def product_total(page: dict, *, required: bool = True) -> int | None:
+    for field in ("total_items", "total"):
+        if field in page:
+            return nonnegative_int(page[field], field)
+    if required:
+        raise OzonApiError("Ozon: отсутствует поле total_items")
+    return None
+
+
 class ForecastOzonClient(OzonClient):
     """Only list/read requests; no stock changes or supply creation."""
 
@@ -181,11 +190,11 @@ class ForecastOzonClient(OzonClient):
             last_id = next_id
         raise OzonApiError("Слишком много страниц возвратов Ozon")
 
-    async def _post(self, endpoint: str, body: dict[str, Any]) -> dict[str, Any]:
+    async def _post(self, endpoint: str, body: dict[str, Any], *, attempts=3) -> dict[str, Any]:
         import httpx
 
         # Do not expose Ozon error bodies, credentials, or internal URLs to APK users.
-        for attempt in range(3):
+        for attempt in range(attempts):
             try:
                 async with self._request_lock:
                     delay = self._min_request_interval - (monotonic() - self._last_request_at)
@@ -194,7 +203,7 @@ class ForecastOzonClient(OzonClient):
                     response = await self._http.post(endpoint, json=body)
                     self._last_request_at = monotonic()
             except httpx.HTTPError as exc:
-                if attempt == 2:
+                if attempt == attempts - 1:
                     raise OzonApiError("Не удалось подключиться к Ozon") from exc
             else:
                 if response.status_code >= 400:
@@ -220,7 +229,7 @@ class ForecastOzonClient(OzonClient):
                     if not isinstance(result, dict):
                         raise OzonApiError("Неизвестный формат ответа Ozon")
                     return result
-            if attempt < 2:
+            if attempt < attempts - 1:
                 await asyncio.sleep(2**attempt)
         raise OzonApiError("Ozon временно недоступен (ошибка 5xx). Повторите обновление позже.")
 
@@ -286,7 +295,7 @@ class ForecastOzonClient(OzonClient):
                 if not isinstance(item, dict) or not item.get("product_id"):
                     raise OzonApiError("В каталоге отсутствует product_id")
                 ids.add(str(item["product_id"]))
-            total = nonnegative_int(result.get("total"), "total")
+            total = product_total(result)
             if len(ids) >= total:
                 break
             if not items:
@@ -329,12 +338,15 @@ class ForecastOzonClient(OzonClient):
                 )
         return products
 
-    async def get_inventory(self, products: list[Product]) -> dict[str, Inventory]:
+    async def get_inventory(
+        self, products: list[Product], *,
+        transit_by_destination: dict[tuple[str, str, str, str], int] | None = None,
+    ) -> dict[str, Inventory]:
         skus = {sku for product in products for sku in product.skus}
         product_ids = {product.product_id for product in products}
         available, transit = await asyncio.gather(
             self._get_available_inventory(product_ids, skus),
-            self._get_fbo_transit(skus),
+            self._get_fbo_transit(skus, by_destination=transit_by_destination),
         )
         return {
             sku: Inventory(
@@ -346,30 +358,46 @@ class ForecastOzonClient(OzonClient):
         }
 
     async def get_warehouse_inventory(
-        self, products: list[Product]
+        self, products: list[Product], *,
+        transit_by_destination: dict[tuple[str, str, str, str], int] | None = None,
     ) -> list[WarehouseInventory]:
-        """Return non-empty balances with FBO warehouses mapped to Ozon clusters."""
+        """Return current FBO stock and active supplies by destination cluster."""
         skus = {sku for product in products for sku in product.skus}
+        if transit_by_destination is None:
+            transit_by_destination = {}
+            await self._get_fbo_transit(skus, by_destination=transit_by_destination)
         fbo = await self._get_fbo_warehouse_inventory(skus)
-        if fbo:
-            clusters = await self._get_cluster_warehouse_map("CLUSTER_TYPE_OZON")
-            if any(row.warehouse_name not in clusters for row in fbo):
-                cis_clusters = await self._get_cluster_warehouse_map("CLUSTER_TYPE_CIS")
-                for warehouse, name in cis_clusters.items():
-                    if warehouse in clusters and clusters[warehouse] != name:
-                        raise OzonApiError("Ozon отнёс склад к нескольким кластерам")
-                    clusters[warehouse] = name
-            missing = {row.warehouse_name for row in fbo if row.warehouse_name not in clusters}
-            if missing:
-                raise OzonApiError(
-                    "Ozon не указал кластер для склада FBO: " + ", ".join(sorted(missing))
-                )
-            fbo = [
-                WarehouseInventory(row.sku, clusters[row.warehouse_name], row.scheme,
-                                   row.stock, row.in_transit)
-                for row in fbo
-            ]
-        return fbo
+        if not fbo and not transit_by_destination:
+            return []
+        clusters = await self._get_cluster_warehouse_map("CLUSTER_TYPE_OZON")
+
+        def destination(macrolocal_id: str, warehouse_id: str, warehouse: str) -> str | None:
+            return (clusters.get(f"macrolocal:{macrolocal_id}")
+                    or clusters.get(f"id:{warehouse_id}")
+                    or clusters.get(warehouse))
+
+        if (any(row.warehouse_name not in clusters for row in fbo)
+            or any(not destination(cluster, warehouse_id, warehouse)
+                   for _, cluster, warehouse_id, warehouse in transit_by_destination)):
+            cis_clusters = await self._get_cluster_warehouse_map("CLUSTER_TYPE_CIS")
+            for key, name in cis_clusters.items():
+                if key in clusters and clusters[key] != name:
+                    raise OzonApiError("Ozon отнёс склад к нескольким кластерам")
+                clusters[key] = name
+        missing = {row.warehouse_name for row in fbo if row.warehouse_name not in clusters}
+        if missing:
+            raise OzonApiError(
+                "Ozon не указал кластер для склада FBO: " + ", ".join(sorted(missing))
+            )
+        rows = [
+            WarehouseInventory(row.sku, clusters[row.warehouse_name], "FBO", row.stock, 0)
+            for row in fbo
+        ]
+        for (sku, cluster, warehouse_id, warehouse), quantity in transit_by_destination.items():
+            if quantity:
+                name = destination(cluster, warehouse_id, warehouse) or "Кластер поставки не определён"
+                rows.append(WarehouseInventory(sku, name, "FBO", 0, quantity))
+        return rows
 
     async def _get_cluster_warehouse_map(self, kind: str) -> dict[str, str]:
         cached = self._cluster_cache.get(kind)
@@ -387,6 +415,9 @@ class ForecastOzonClient(OzonClient):
             logistics = cluster.get("logistic_clusters")
             if not name or not isinstance(logistics, list):
                 raise OzonApiError("Кластер Ozon без названия или списка складов")
+            macrolocal_id = cluster.get("macrolocal_cluster_id")
+            if macrolocal_id:
+                mapping[f"macrolocal:{macrolocal_id}"] = name
             for logistic in logistics:
                 warehouses = logistic.get("warehouses") if isinstance(logistic, dict) else None
                 if not isinstance(warehouses, list):
@@ -441,10 +472,9 @@ class ForecastOzonClient(OzonClient):
                     raise OzonApiError("Ozon вернул повторный остаток по складу FBO")
                 seen.add(key)
                 stock = nonnegative_int(item.get("free_to_sell_amount"), "free_to_sell_amount")
-                transit = nonnegative_int(item.get("promised_amount"), "promised_amount")
                 nonnegative_int(item.get("reserved_amount"), "reserved_amount")
-                if stock or transit:
-                    rows.append(WarehouseInventory(sku, warehouse, "FBO", stock, transit))
+                if stock:
+                    rows.append(WarehouseInventory(sku, warehouse, "FBO", stock, 0))
             if len(page) < limit:
                 return rows
             offset += limit
@@ -521,11 +551,9 @@ class ForecastOzonClient(OzonClient):
                     },
                 )
                 items = data.get("items")
-                total = data.get("total")
-                if not isinstance(items, list) or isinstance(total, bool) or not isinstance(total, int):
+                if not isinstance(items, list):
                     raise OzonApiError("Неизвестный формат актуальных остатков Ozon")
-                if total < 0:
-                    raise OzonApiError("Ozon вернул отрицательное число товаров с остатками")
+                total = product_total(data)
                 for item in items:
                     if not isinstance(item, dict):
                         raise OzonApiError("Неизвестный формат строки актуальных остатков")
@@ -564,7 +592,10 @@ class ForecastOzonClient(OzonClient):
                 raise OzonApiError("Слишком много страниц актуальных остатков")
         return dict(totals)
 
-    async def _get_fbo_transit(self, skus: set[str]) -> dict[str, int]:
+    async def _get_fbo_transit(
+        self, skus: set[str], *,
+        by_destination: dict[tuple[str, str, str, str], int] | None = None,
+    ) -> dict[str, int]:
         """Return products in active FBO supplies before warehouse acceptance finishes."""
         totals: dict[str, int] = defaultdict(int)
         order_ids: list[str] = []
@@ -601,7 +632,7 @@ class ForecastOzonClient(OzonClient):
         if len(order_ids) != len(set(order_ids)):
             raise OzonApiError("Ozon вернул повторную заявку на поставку FBO")
 
-        bundle_ids: list[str] = []
+        destinations: dict[str, tuple[str, str, str]] = {}
         seen_supplies: set[str] = set()
         for start in range(0, len(order_ids), 100):
             chunk = order_ids[start : start + 100]
@@ -632,20 +663,23 @@ class ForecastOzonClient(OzonClient):
                     if supply_id in seen_supplies:
                         raise OzonApiError("Ozon вернул повторную поставку FBO")
                     seen_supplies.add(supply_id)
-                    bundle_ids.append(bundle_id)
+                    if bundle_id in destinations:
+                        raise OzonApiError("Ozon вернул повторный состав поставки FBO")
+                    storage = supply.get("storage_warehouse") or {}
+                    destinations[bundle_id] = (
+                        str(supply.get("macrolocal_cluster_id") or ""),
+                        str(storage.get("warehouse_id") or ""),
+                        str(storage.get("name") or "").strip(),
+                    )
             if returned_ids != set(chunk):
                 raise OzonApiError("Ozon вернул неполные данные по заявкам FBO")
 
-        if len(bundle_ids) != len(set(bundle_ids)):
-            raise OzonApiError("Ozon вернул повторный состав поставки FBO")
-
-        active_bundle_ids = set(bundle_ids)
         self._bundle_cache = {
             bundle_id: quantities
             for bundle_id, quantities in self._bundle_cache.items()
-            if bundle_id in active_bundle_ids
+            if bundle_id in destinations
         }
-        for bundle_id in bundle_ids:
+        for bundle_id, destination in destinations.items():
             quantities = self._bundle_cache.get(bundle_id)
             if quantities is None:
                 quantities = await self._get_fbo_bundle(bundle_id)
@@ -653,6 +687,9 @@ class ForecastOzonClient(OzonClient):
             for sku, quantity in quantities.items():
                 if sku in skus:
                     totals[sku] += quantity
+                    if by_destination is not None and quantity:
+                        key = (sku, *destination)
+                        by_destination[key] = by_destination.get(key, 0) + quantity
         return dict(totals)
 
     async def _get_fbo_bundle(self, bundle_id: str) -> dict[str, int]:

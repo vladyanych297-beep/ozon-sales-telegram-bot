@@ -208,11 +208,14 @@ class ForecastService:
                         date_from = today - timedelta(days=sales_days - 1)
                         async with asyncio.timeout(180):
                             products = await self.client.get_catalog()
+                            transit_by_destination = {}
                             sales, inventory = await asyncio.gather(
                                 self.client.get_sales(date_from, today),
-                                self.client.get_inventory(products),
+                                self.client.get_inventory(products, transit_by_destination=transit_by_destination),
                             )
-                            warehouse_inventory = await self.client.get_warehouse_inventory(products)
+                            warehouse_inventory = await self.client.get_warehouse_inventory(
+                                products, transit_by_destination=transit_by_destination
+                            )
                         rows = combine_rows(products, sales, inventory, days, sales_days,
                                             warehouse_inventory)
                         self._snapshot = Snapshot(

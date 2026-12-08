@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from ozon_forecast.models import Product
-from ozon_forecast.order_income import cash_day
+from ozon_forecast.order_income import average_fee, cash_day, completed_fee_totals
 from ozon_forecast.profitability import CostInput, ProfitabilityService
 from ozon_forecast.settings import ServerSettings
 
@@ -119,6 +119,7 @@ async def test_cohort_uses_later_accruals_but_not_later_common_expenses(tmp_path
     assert result["accrual_date_to"] == "2026-11-12"
     assert result["order_count"] == 1
     assert result["rows"][0]["ordered"] == 1
+    assert result["rows"][0]["average_fee_cents"] == 10000
     assert result["rows"][0]["revenue_cents"] == 50000
     assert result["rows"][0]["profit_cents"] == 30000
     assert result["unbound_expenses_cents"] == 1000
@@ -167,3 +168,22 @@ async def test_fast_cache_full_reconciliation_and_expiry(tmp_path, monkeypatch):
     service.finance_post.reset_mock()
     await service.report(a, b, True)
     assert service.finance_post.await_count == 25
+
+
+def test_average_fee_uses_only_redeemed_and_cancelled_units():
+    orders = {
+        "sold": {"10": 2}, "cancelled": {"10": 3}, "open": {"10": 4},
+        "returned": {"10": 1},
+    }
+    metadata = {
+        "sold": {"status": "delivered"}, "cancelled": {"status": "cancelled"},
+        "open": {"status": "delivering"}, "returned": {"status": "delivered"},
+    }
+    accruals = {
+        ("sold", "10"): (10001, 2, 0), ("cancelled", "10"): (5001, 0, 0),
+        ("open", "10"): (1000, 0, 0), ("returned", "10"): (3000, 1, 1),
+    }
+    fees, units = completed_fee_totals(orders, metadata, accruals)["10"]
+    assert (fees, units) == (15002, 5)
+    assert average_fee(fees, units) == 3000
+    assert average_fee(0, 0) is None

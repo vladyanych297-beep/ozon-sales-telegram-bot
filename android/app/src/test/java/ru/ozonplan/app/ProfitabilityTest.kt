@@ -30,7 +30,7 @@ class ProfitabilityTest {
         assertFalse(ProfitState(daysInput = "0").valid)
     }
     @Test fun totalProfitIncludesOnlyKnownCostsAndKeepsLosses() {
-        val row = ProfitRow("1", "offer", "name", 2, 2, 1, 50000, 12000, 20000)
+        val row = ProfitRow("1", "offer", "name", 2, 2, 1, 50000, 12000, 20000, averageFee = 6000)
         assertEquals(18000L, totalProfit(listOf(row)))
         assertEquals(13000L, totalProfit(listOf(row), 5000))
         assertEquals(-5000L, totalProfit(emptyList(), 5000))
@@ -58,7 +58,7 @@ class ProfitabilityTest {
         assertNull(costCents("NaN"))
     }
     @Test fun returnedGoodsReverseRevenueAndCost() {
-        val row = ProfitRow("1", "offer", "name", 2, 2, 1, 50000, 12000, 20000)
+        val row = ProfitRow("1", "offer", "name", 2, 2, 1, 50000, 12000, 20000, averageFee = 6000)
         assertEquals(18000L, row.profit)
         assertEquals("36.00 %", row.margin)
         assertEquals(6000L, row.averageFee)
@@ -66,9 +66,9 @@ class ProfitabilityTest {
         assertEquals(36000L, row.copy(cost = 30000).costThreshold)
         assertEquals(6000L, row.copy(cost = 0).costThreshold)
         assertNull(row.copy(cost = null).costThreshold)
-        assertNull(row.copy(ordered = 0).costThreshold)
+        assertNull(row.copy(averageFee = null).costThreshold)
         assertNull(row.copy(cost = null).profit)
         assertNull(row.copy(revenue = 0).margin)
-        assertNull(row.copy(ordered = 0).averageFee)
+        assertNull(row.copy(averageFee = null).averageFee)
     }
 }

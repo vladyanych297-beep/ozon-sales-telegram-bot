@@ -9,7 +9,6 @@ from decimal import Decimal, ROUND_CEILING
 from .profitability import rubles
 from ozon_sales_bot.ozon import OzonApiError
 
-EXCLUDED_OFFERS = frozenset({'KD001', 'HR001', 'SK001'})
 FIXED = frozenset({'Drop-Off', 'Drop-Off Agent', 'LastMile', 'LastMileCourier',
     'LastMilePickUpPoint', 'Logistic', 'DeliveryToHandoverPlaceByOzon'})
 IGNORED = frozenset({'StarsMembership', 'CustomerReviews', 'PackageCost',
@@ -41,8 +40,8 @@ def price_bases(products, entries, posting_groups, prices, types):
             commission = item.get('commission')
             if not commission or not number: continue
             key = (number, str(item.get('sku')))
-            amount = rubles(commission.get('sale_commission'))
-            revenue = rubles(commission.get('sale_amount'))
+            amount = rubles(commission.get('commission') or commission.get('sale_commission'))
+            revenue = rubles(commission.get('sale_amount') or commission.get('sale_price'))
             if amount > 0 or revenue < 0:
                 returns.add(key); continue
             if revenue > 0 and scheme:
@@ -72,23 +71,26 @@ def price_bases(products, entries, posting_groups, prices, types):
     for key, (q, scheme) in sales.items():
         if key in returns or key[1] not in by_sku: continue
         product = by_sku[key[1]]
-        if product.offer_id in EXCLUDED_OFFERS: continue
-        target = totals.setdefault((product.product_id, scheme), dict(units=0, fixed_cents=0, complete=True))
-        target['units'] += q
+        target = totals.setdefault((product.product_id, scheme), dict(units=0, fixed_cents=0, complete=True, pending_units=0))
         if scheme == 'FBO': fbo_units += q
         seen_sale = False; seen_logistics = False
+        fixed_cents = 0
         for fee in fees[key]:
             name = names.get(str(fee.get('type_id')))
             amount = -rubles(fee.get('accrued'))
             if name == 'SaleCommission': seen_sale = True
             elif name in FIXED:
-                target['fixed_cents'] += amount
+                fixed_cents += amount
                 seen_logistics = True
             elif name == 'Acquiring' or name in IGNORED:
                 pass  # The current acquiring estimate replaces historical fees.
             elif amount:
                 target['complete'] = False  # Unknown percent/fixed nature: no invented price.
-        target['complete'] &= seen_sale and seen_logistics
+        if seen_sale and seen_logistics and fixed_cents > 0:
+            target['units'] += q
+            target['fixed_cents'] += fixed_cents
+        else:
+            target['pending_units'] += q
     price_map = {str(p['product_id']): p for p in prices}
     result = {}
     for (pid, scheme), total in totals.items():
@@ -112,6 +114,7 @@ def price_bases(products, entries, posting_groups, prices, types):
 
 async def load_price_bases(service, products, entries, types=None):
     """Use complete posting fees once; never add day delivery to them again."""
+    from .client import product_total
     if not products or (types is not None and not any(t.get('name') == 'SaleCommission' for t in types.get('accrual_types', []))):
         return {}
     service.progress = 'Минимальная цена: актуальные комиссии…'
@@ -122,7 +125,9 @@ async def load_price_bases(service, products, entries, types=None):
         if not isinstance(data.get('items'), list): raise OzonApiError('Ozon: нет данных о комиссиях')
         prices.extend(data['items'])
         next_cursor = data.get('cursor')
-        if not next_cursor or len(prices) >= data.get('total', data.get('total_items', len(prices))): break
+        total = product_total(data, required=False)
+        if not next_cursor or not data['items'] or (total is not None and len(prices) >= total):
+            break
         if next_cursor in seen: raise OzonApiError('Ozon: повторная страница цен')
         seen.add(next_cursor); cursor = next_cursor
     types = types or await service.finance_post('/v1/finance/accrual/types', {})

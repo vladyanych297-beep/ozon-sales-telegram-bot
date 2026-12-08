@@ -22,11 +22,13 @@ from .service import ForecastService
 from .settings import ServerSettings
 from .version import APP_VERSION, VERSION_CODE
 from .profitability import ProfitabilityService, CostInput
+from .prices import router as prices_router
 
 
 def create_app(service: ForecastService | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        app.state.price_lock = asyncio.Lock()
         logging.getLogger("httpx").setLevel(logging.WARNING)
         logging.getLogger("httpcore").setLevel(logging.WARNING)
         client = None
@@ -117,6 +119,20 @@ def create_app(service: ForecastService | None = None) -> FastAPI:
             raise HTTPException(404, "Для этого периода ещё нет сохранённого отчёта")
         return report
 
+    @app.get("/api/v1/profitability/recent-orders")
+    async def recent_orders(request: Request, product_id: str, before: date,
+                            limit: int = Query(ge=1, le=100)):
+        from .order_income import recent_product_orders
+        try:
+            result = await recent_product_orders(profitability_service(request), product_id, before, limit)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except OzonApiError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        if result is None:
+            raise HTTPException(404, "Товар отсутствует в каталоге Ozon")
+        return result
+
     @app.post("/api/v1/profitability/jobs")
     async def start_profitability_job(request: Request, date_from: date, date_to: date, full_reload: bool = False):
         source = profitability_service(request)
@@ -195,6 +211,7 @@ def create_app(service: ForecastService | None = None) -> FastAPI:
 
         app.mount("/web", StaticFiles(directory=web_path, html=True), name="web")
 
+    app.include_router(prices_router)
     return app
 
 

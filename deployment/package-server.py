@@ -25,6 +25,7 @@ files = [
     root / "docs/ANDROID-VERIFICATION.md",
     *sorted((root / "ozon_sales_bot").glob("*.py")),
     *sorted((root / "ozon_forecast").glob("*.py")),
+    *sorted(file for file in (root / "ozon_forecast/web").rglob("*") if file.is_file()),
 ]
 output.parent.mkdir(parents=True, exist_ok=True)
 with ZipFile(output, "w", ZIP_DEFLATED) as archive:
