@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {quantity,money,supply,stockDays,sortedClusters,parseCost,rowProfit,margin,profitSummary,effectiveTarget,minimumPrice,presetRange,daysRange,todayInZone,validRange,validateReport} from '../ozon_forecast/web/model.mjs';
+import {quantity,money,supply,stockDays,sortedClusters,parseCost,parseWholeRubles,wholeRublesInput,rowProfit,margin,profitSummary,effectiveTarget,minimumPrice,presetRange,daysRange,todayInZone,validRange,validateReport} from '../ozon_forecast/web/model.mjs';
 
 // Synthetic values only. Never use a seller's financial response as a fixture.
 const row = (extra={}) => ({product_id:'1',offer_id:'TEST-1',name:'Тестовый товар',ordered:10,redeemed:8,returned:2,revenue_cents:90000,fees_cents:10000,cost_cents:5000,average_fee_cents:1000,...extra});
@@ -112,4 +112,15 @@ test('individual targets preserve zero, ignore invalid values and reset to chang
   assert.equal(effectiveTarget(50000,saved,'1'),50000);
   assert.equal(effectiveTarget(20000,{'1':-1},'1'),20000);
   assert.equal(effectiveTarget(20000,{'1':NaN},'1'),20000);
+});
+test('whole-ruble fields reject fractions while retaining precision for saved amounts', () => {
+  for (const input of ['', '128.50', '128,50', '1e3', '-1', '1000000001']) {
+    assert.equal(parseWholeRubles(input), null);
+  }
+  assert.equal(parseWholeRubles('0'), 0);
+  assert.equal(parseWholeRubles('128'), 12800);
+  assert.equal(parseWholeRubles('1000000000'), 100000000000);
+  assert.equal(wholeRublesInput(12850), '129');
+  assert.equal(parseCost('128.50'), 12850);
+  assert.equal(wholeRublesInput(null), '');
 });

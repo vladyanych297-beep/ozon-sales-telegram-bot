@@ -28,6 +28,15 @@ export function parseCost(value) {
   const result = BigInt(rubles) * 100n + BigInt(fraction.padEnd(2, '0'));
   return result <= 100000000000n ? Number(result) : null;
 }
+export function parseWholeRubles(value) {
+  const clean = value.trim();
+  if (!/^\d{1,10}$/.test(clean)) return null;
+  const rubles = Number(clean);
+  return rubles <= 1000000000 ? rubles * 100 : null;
+}
+export function wholeRublesInput(cents) {
+  return cents == null ? '' : String(Math.round(cents / 100));
+}
 export function effectiveTarget(global, overrides, id) {
   return Object.hasOwn(overrides, id) && integer(overrides[id], 0, 100000000000) ? overrides[id] : global;
 }
@@ -68,6 +77,10 @@ export function todayInZone(timezone = 'Europe/Moscow', now = new Date()) {
   const parts = new Intl.DateTimeFormat('en-US', {timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit'}).formatToParts(now);
   const value = key => parts.find(p => p.type === key).value;
   return `${value('year')}-${value('month')}-${value('day')}`;
+}
+export function orderDate(value, timezone = 'Europe/Moscow') {
+  if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) return 'Дата не передана Ozon';
+  return new Intl.DateTimeFormat('ru-RU', {timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(value));
 }
 export function daysRange(days, today = todayInZone()) {
   if (!integer(days, 1, 365) || !dateValid(today)) return null;

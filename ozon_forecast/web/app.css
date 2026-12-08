@@ -5,3 +5,28 @@
 @media(prefers-reduced-motion:reduce){.spinner{animation:none}}
 
 .period-presets{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}.period-presets button{min-height:44px;padding:10px 14px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--green);font:inherit;font-size:14px}
+
+.calendar-nav{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-block:.75rem}
+.calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px;text-align:center}
+.calendar-grid button{min-height:44px;min-width:0;padding:0}
+.calendar-grid button[aria-pressed="true"]{background:#1652da;color:white}
+#calendar-dialog,#recent-dialog{width:min(92vw,28rem);max-height:85dvh;overflow:auto}
+
+.profit-group>summary{padding:.75rem 0;font-weight:700;cursor:pointer}
+
+/* Compact mobile report summaries and expandable product rows. */
+.report-hero{margin:16px 0 10px;padding:20px;background:#1755e8;color:#fff;border-radius:16px}
+.report-hero p{margin:0 0 8px;font-size:14px;font-weight:650}
+.report-hero>strong{display:block;font-size:34px;line-height:1.1;overflow-wrap:anywhere}
+.report-hero small{font-size:16px}
+#forecast-report .report-meta{margin:10px 2px}
+#forecast-list,.profit-group>.product-list{gap:0;background:var(--paper);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+#forecast-list>.product,.profit-group>.product-list>.product{border:0;border-radius:0;padding:0}
+#forecast-list>.product+.product,.profit-group>.product-list>.product+.product{border-top:1px solid var(--line)}
+#forecast-list .product-aside strong{font-size:17px;color:#1755e8}
+#profit-list .profit-card>summary>strong{font-size:14px;white-space:nowrap}
+#profit-report .profit-overview{background:var(--paper);color:var(--ink);padding:14px 18px;margin:10px 0}
+#profit-report .profit-overview .hint,#profit-report .breakdown-row>span{color:var(--muted)}
+#profit-report .profit-breakdown{padding:0;border:0}
+#forecast-form,#profit-form{padding:12px}
+#forecast-form .primary,#profit-form .primary{background:#1755e8}

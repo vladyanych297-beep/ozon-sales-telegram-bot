@@ -1,4 +1,4 @@
-import {METRICS, quantity, money, supply, stockDays, sortedClusters, parseCost, rowProfit, margin, profitSummary, todayInZone, daysRange, validRange, validateReport, presetRange, minimumPrice, effectiveTarget} from './model.mjs';
+import {METRICS, quantity, money, supply, stockDays, sortedClusters, parseCost, parseWholeRubles, wholeRublesInput, rowProfit, margin, profitSummary, todayInZone, daysRange, validRange, validateReport, presetRange, minimumPrice, effectiveTarget, orderDate} from './model.mjs';
 import {readReport, writeReport} from './storage.mjs';
 
 const $ = id => document.getElementById(id);
@@ -38,7 +38,7 @@ function renderForecast() {
     return;
   }
   const sum = key => r.rows.reduce((total, row) => total + BigInt(row[key]), 0n);
-  $('forecast-report').innerHTML = `${reportMeta('forecast')}<dl class="overview">${valueMetric('К поставке, шт.', quantity(sum('to_supply')))}${valueMetric('Продажи, шт.', quantity(sum('sales_30_days')))}${valueMetric('Остаток FBO, шт.', quantity(sum('stock')))}</dl>`;
+  $('forecast-report').innerHTML = `<section class="report-hero"><p>К поставке на ${quantity(r.period_days)} дн.</p><strong>${quantity(sum('to_supply'))} <small>шт.</small></strong></section>${reportMeta('forecast')}`;
   renderForecastList();
 }
 function renderForecastList() {
@@ -47,11 +47,11 @@ function renderForecastList() {
   const open = new Set([...$('forecast-list').querySelectorAll('details[open]')].map(el => el.dataset.id));
   const query = $('forecast-search').value.trim().toLocaleLowerCase('ru');
   const only = $('supply-only').checked;
-  const rows = r.rows.filter(row => (!only || row.to_supply > 0) && `${row.name} ${row.offer_id} ${row.skus.join(' ')}`.toLocaleLowerCase('ru').includes(query));
+  const rows = r.rows.filter(row => (!only || row.to_supply > 0) && `${row.name} ${row.offer_id} ${row.skus.join(' ')}`.toLocaleLowerCase('ru').includes(query)).sort((a, b) => b.to_supply - a.to_supply);
   $('forecast-count').textContent = `Товары · ${quantity(rows.length)} из ${quantity(r.rows.length)}`;
   $('forecast-list').innerHTML = rows.map(row => {
     const clusters = sortedClusters(row.clusters);
-    return `<details class="product" data-id="${row.product_id}"${open.has(row.product_id) ? ' open' : ''}><summary><div><h3>${escape(row.name)}</h3><p class="article">${escape(row.offer_id)} · SKU ${escape(row.skus.join(', '))}</p><span class="expand-label">Кластеры: ${quantity(clusters.length)} <span class="chevron" aria-hidden="true">⌄</span></span></div><div class="product-aside"><strong>${quantity(row.to_supply)}</strong><small>к поставке, шт.</small></div></summary><div class="product-body"><dl class="metrics total-metrics">${valueMetric('Продажи FBO + FBS', quantity(row.sales_30_days), row.sales_30_days !== 0)}${valueMetric('Остаток FBO', quantity(row.stock), row.stock !== 0)}${valueMetric('В пути FBO', quantity(row.in_transit), row.in_transit !== 0)}${valueMetric('Запас, дней', stockDays(row.sales_30_days, row.stock, r.sales_period_days))}</dl>${clusters.map(c => {
+    return `<details class="product" data-id="${row.product_id}"${open.has(row.product_id) ? ' open' : ''}><summary><div><h3>${escape(row.name)}</h3><p class="article">${escape(row.offer_id)} · SKU ${escape(row.skus.join(', '))}</p></div><div class="product-aside"><strong>${quantity(row.to_supply)} шт.</strong></div></summary><div class="product-body"><dl class="metrics total-metrics">${valueMetric('Продажи FBO + FBS', quantity(row.sales_30_days), row.sales_30_days !== 0)}${valueMetric('Остаток FBO', quantity(row.stock), row.stock !== 0)}${valueMetric('В пути FBO', quantity(row.in_transit), row.in_transit !== 0)}${valueMetric('Запас, дней', stockDays(row.sales_30_days, row.stock, r.sales_period_days))}</dl>${clusters.map(c => {
       const values = {sales:quantity(c.sales), stock:quantity(c.stock), in_transit:quantity(c.in_transit), to_supply:quantity(supply(c.sales,r.period_days,c.stock,c.in_transit,r.sales_period_days)), stock_days:stockDays(c.sales,c.stock,r.sales_period_days)};
       return `<section class="cluster"><h4>${escape(c.name)}</h4><dl class="metrics">${Object.keys(METRICS).filter(key => metrics.has(key)).map(key => valueMetric(METRICS[key], values[key], ['sales','stock','in_transit'].includes(key) && c[key] !== 0)).join('')}</dl></section>`;
     }).join('')}${!clusters.length ? '<p class="hint">В отчёте нет данных по кластерам для этого товара.</p>' : !metrics.size ? '<p class="hint">Показатели скрыты. Выберите их в настройках над списком.</p>' : ''}<p class="hint">Запас = текущий остаток ÷ средние продажи за день. «—» означает, что продаж не было.</p></div></details>`;
@@ -65,15 +65,27 @@ function renderProfit() {
     return;
   }
   const total = profitSummary(r);
-  $('profit-report').innerHTML = `${reportMeta('profit')}${r.minimum_price_warning ? `<p class="notice warning">${escape(r.minimum_price_warning)}</p>` : ''}${r.accounting_basis !== 'order_cash_v2' ? '<div class="notice warning">Сохранён отчёт с другим принципом расчёта. Нажмите «Обновить».</div>' : ''}<section class="profit-overview" aria-label="Заработано за период"><p class="eyebrow">ЗАРАБОТАНО ЗА ПЕРИОД</p><p class="earned">${total.complete ? money(total.total) : 'Не рассчитано'}</p><div class="profit-breakdown"><div class="breakdown-row"><span>Прибыль товаров</span><strong>${money(total.goods)}</strong></div><div class="breakdown-row"><span>Общие расходы Ozon</span><strong>${money(total.expenses)}</strong></div></div>${total.complete ? `<details class="expense-detail"><summary>Расходы по видам · ${quantity(r.unbound_expenses.length)}</summary>${r.unbound_expenses.map(e => `<div class="breakdown-row"><span>${escape(e.name)}</span><strong>${money(e.amount_cents)}</strong></div>`).join('') || '<p>Общих расходов за период нет.</p>'}</details><p class="hint">Общие расходы вычтены полностью по дате начисления за период. Возвраты расходов уменьшают сумму.</p>` : '<div class="notice warning">Неполный отчёт: общие расходы не загружены. Нажмите «Обновить» — итог пока не рассчитан.</div>'}<p class="hint">Себестоимость задана: ${quantity(r.rows.length-total.missing)} из ${quantity(r.rows.length)}. Без себестоимости: ${quantity(total.missing)}. Прибыль этих товаров не включена. Поиск не влияет на итог.</p><p class="hint">Налоги и внешние расходы не включены.</p></section><details class="metric-settings"><summary>Как считаются показатели</summary><p class="hint">В карточках удержания только с точной связью с заказом и SKU. Исключено из карточек строк начислений: ${quantity(r.excluded_accruals)}. Общие расходы учитываются отдельно, без повторного вычитания начислений заказа.</p><p class="hint">Выкуп и возврат определяются по начислению и возврату комиссии за продажу. У свежих заказов начисления ещё могут отсутствовать. Заказы отбираются по дате создания; начисления по ним учитываются до дня загрузки, включая операции после конца выбранного периода. Средние удержания — на заказанную единицу. Порог стоимости = средние удержания + себестоимость.</p></details>`;
+  $('profit-report').innerHTML = `${reportMeta('profit')}${r.minimum_price_warning ? `<p class="notice warning">${escape(r.minimum_price_warning)}</p>` : ''}${r.accounting_basis !== 'order_cash_v2' ? '<div class="notice warning">Сохранён отчёт с другим принципом расчёта. Нажмите «Обновить».</div>' : ''}<section class="report-hero" aria-label="Заработано за период"><p>Заработано за период</p><strong>${total.complete ? money(total.total) : 'Не рассчитано'}</strong></section><section class="profit-overview"><div class="profit-breakdown"><div class="breakdown-row"><span>Прибыль товаров</span><strong>${money(total.goods)}</strong></div><div class="breakdown-row"><span>Общие расходы Ozon</span><strong>${money(total.expenses == null ? null : -total.expenses)}</strong></div></div>${total.complete ? `<details class="expense-detail"><summary>Расходы по видам · ${quantity(r.unbound_expenses.length)}</summary>${r.unbound_expenses.map(e => `<div class="breakdown-row"><span>${escape(e.name)}</span><strong>${money(e.amount_cents)}</strong></div>`).join('') || '<p>Общих расходов за период нет.</p>'}</details><p class="hint">Общие расходы вычтены полностью по дате начисления за период. Возвраты расходов уменьшают сумму.</p>` : '<div class="notice warning">Неполный отчёт: общие расходы не загружены. Нажмите «Обновить» — итог пока не рассчитан.</div>'}<p class="hint">Себестоимость задана: ${quantity(r.rows.length-total.missing)} из ${quantity(r.rows.length)}. Без себестоимости: ${quantity(total.missing)}. Прибыль этих товаров не включена. Поиск не влияет на итог.</p><p class="hint">Налоги и внешние расходы не включены.</p></section><details class="metric-settings"><summary>Как считаются показатели</summary><p class="hint">В карточках удержания только с точной связью с заказом и SKU. Исключено из карточек строк начислений: ${quantity(r.excluded_accruals)}. Общие расходы учитываются отдельно, без повторного вычитания начислений заказа.</p><p class="hint">Выкуп и возврат определяются по начислению и возврату комиссии за продажу. У свежих заказов начисления ещё могут отсутствовать. Заказы отбираются по дате создания; начисления по ним учитываются до дня загрузки, включая операции после конца выбранного периода. Средние удержания считаются по выкупленным и отменённым единицам. Порог стоимости = средние удержания + себестоимость.</p></details>`;
   renderProfitList();
 }
-try { $('target-profit').value = localStorage.getItem('varanez-target-profit') ?? '200'; } catch {}
+let globalTarget = 20000;
+try { globalTarget = parseCost(localStorage.getItem('varanez-target-profit') ?? '200') ?? 20000; } catch {}
+$('target-profit').value = wholeRublesInput(globalTarget);
 $('target-profit').addEventListener('input', () => {
-  if (parseCost($('target-profit').value) !== null) {
-    try { localStorage.setItem('varanez-target-profit', $('target-profit').value); } catch {}
+  const input = $('target-profit');
+  const value = parseWholeRubles(input.value);
+  if (input.value && value === null) {
+    input.value = wholeRublesInput(globalTarget);
+    return;
+  }
+  if (value !== null && value !== parseWholeRubles(wholeRublesInput(globalTarget))) {
+    globalTarget = value;
+    try { localStorage.setItem('varanez-target-profit', input.value); } catch {}
   }
   renderProfitList();
+});
+$('target-profit').addEventListener('blur', () => {
+  $('target-profit').value = wholeRublesInput(globalTarget);
 });
 let targetOverrides = Object.create(null), targetEditingId = null;
 try {
@@ -87,14 +99,29 @@ function persistTargets() {
   catch { storageWarning('Индивидуальная прибыль изменена в этом окне, но не сохранена на устройстве.'); }
 }
 $('profit-list').addEventListener('click', event => {
+  const recent = event.target.closest('[data-recent]');
+  if (recent) {
+    const report = states.profit.report;
+    const id = recent.dataset.recent;
+    const row = report?.rows.find(item => String(item.product_id) === id);
+    if (!row) return;
+    recentSelection = {id, before:report.date_from};
+    $('recent-product').textContent = `${row.name} · до ${report.date_from}`;
+    $('recent-limit').value = recentLimits.get(id) ?? 3;
+    $('recent-results').textContent = '';
+    $('recent-submit').disabled = false;
+    openDetailDialog($('recent-dialog'), recent);
+    return;
+  }
+
   const button=event.target.closest('[data-target]');
   if (!button) return;
   targetEditingId=button.dataset.target;
   const row=states.profit.report?.rows.find(r=>r.product_id === targetEditingId);
   if (!row) return;
   $('target-product').textContent=`${row.name} · ${row.offer_id}`;
-  const value=effectiveTarget(parseCost($('target-profit').value),targetOverrides,row.product_id);
-  $('target-value').value=value === null ? '' : (value/100).toFixed(2);
+  const value=effectiveTarget(globalTarget,targetOverrides,row.product_id);
+  $('target-value').value=wholeRublesInput(value);
   message('target-error',''); $('target-dialog').showModal(); $('target-value').focus();
 });
 $('target-cancel').addEventListener('click',()=> $('target-dialog').close());
@@ -103,30 +130,99 @@ $('target-reset').addEventListener('click',()=> {
 });
 $('target-form').addEventListener('submit',event=> {
   event.preventDefault();
-  const value=parseCost($('target-value').value);
-  if (value === null) {message('target-error','Введите сумму от 0 до 1 000 000 000 ₽, не более двух знаков после запятой.');return;}
-  targetOverrides[targetEditingId]=value; persistTargets(); $('target-dialog').close(); renderProfitList();
+  const value=parseWholeRubles($('target-value').value);
+  if (value === null) {message('target-error','Введите целое число от 0 до 1 000 000 000 ₽.');return;}
+  const previous = targetOverrides[targetEditingId];
+  if (value !== parseWholeRubles(wholeRublesInput(previous))) targetOverrides[targetEditingId]=value;
+  persistTargets(); $('target-dialog').close(); renderProfitList();
 });
-function minimumMarkup(row) {
+function minimumMarkup(row, target = globalTarget) {
   if (row.minimum_price_excluded) return '<p class="hint">Минимальная цена: исключено из расчёта</p>';
-  const bases=row.minimum_price_bases ?? [], target=parseCost($('target-profit').value);
+  const bases=row.minimum_price_bases ?? [];
   if (!bases.length || target === null) return '<p class="hint">Минимальная цена: Недостаточно данных</p>';
   return bases.map(b => {
     const price=minimumPrice(row.cost_cents,target,b);
-    return `<p class="hint"><strong>Минимальная цена ${escape(b.scheme)}: ${price === null ? 'Недостаточно данных' : money(price*100n)}</strong><br>${quantity(b.units)} успешных шт. · комиссия ${escape(String(Number(b.commission_rate)*100))}% · эквайринг ≈ ${escape(String(Number(b.acquiring_rate)*100))}%</p>`;
+    return `<p class="hint"><strong>Минимальная цена ${escape(b.scheme)}: ${price === null ? 'Недостаточно данных' : money(price*100n)}</strong><br>${quantity(b.units)} успешных шт. · комиссия ${escape(String(Number(b.commission_rate)*100))}% · эквайринг ≈ ${escape(String(Number(b.acquiring_rate)*100))}%${Number(b.pending_units) > 0 ? `<br>Без подтверждённой логистики: ${quantity(b.pending_units)} шт. пропущено` : ""}</p>`;
   }).join('');
 }
+const detailStack = [];
+function openDetailDialog(dialog, origin) {
+  history.pushState({detail: dialog.id}, '');
+  detailStack.push({dialog, origin});
+  dialog.showModal();
+  dialog.scrollTop = 0;
+}
+function closeDetailDialog() {
+  if (detailStack.length) history.back();
+}
+window.addEventListener('popstate', event => {
+  while (detailStack.length && detailStack.at(-1).dialog.id !== event.state?.detail) {
+    const {dialog, origin} = detailStack.pop();
+    dialog.close();
+    origin.focus({preventScroll:true});
+  }
+});
+for (const id of ['order-dialog', 'recent-dialog']) {
+  $(id).addEventListener('cancel', event => {
+    event.preventDefault();
+    closeDetailDialog();
+  });
+}
+$('order-back').addEventListener('click', closeDetailDialog);
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-posting]');
+  if (!button) return;
+  $('order-heading').textContent = 'Отправление ' + button.dataset.posting;
+  $('order-date').textContent = button.dataset.orderDate;
+  $('order-quantity').textContent = button.dataset.orderQuantity;
+  openDetailDialog($('order-dialog'), button);
+  $('order-heading').focus({preventScroll:true});
+});
+function orderButton(order, timezone) {
+  const label = order.date_source === 'in_process_at' ? 'В обработке с' : 'Дата создания';
+  const date = orderDate(order.created_at, timezone);
+  const qty = `${order.scheme} · ${quantity(order.quantity)} шт.`;
+  return `<button type="button" class="cost-button" data-posting="${escape(order.posting_number)}" data-order-date="${escape(label + ' · ' + date)}" data-order-quantity="${escape(qty)}">Отправление ${escape(order.posting_number)} <span>${escape(date)} · ${escape(qty)}</span></button>`;
+}
+function ordersMarkup(row) {
+  const earlier = '<button type="button" class="cost-button" data-recent="' + escape(String(row.product_id)) + '">Заказы до периода</button>';
+  if (row.ordered === 0) return earlier;
+  if (!Array.isArray(row.orders)) return earlier + '<details class="expense-detail"><summary>Заказы и даты</summary><p>Обновите отчёт, чтобы загрузить даты заказов.</p></details>';
+  const zone=states.profit.report?.timezone ?? 'Europe/Moscow';
+  return earlier + `<details class="expense-detail"><summary>Заказы и даты · ${quantity(row.orders.length)}</summary><p class="hint">Дата создания · ${escape(zone)}</p>${row.orders.map(order => orderButton(order, zone)).join('') || '<p>Заказов за период нет.</p>'}</details>`;
+}
+const collapsedProfitGroups = new Set();
 function renderProfitList() {
   const r = states.profit.report;
   if (!r) return;
   const query = $('profit-search').value.trim().toLocaleLowerCase('ru');
   const rows = r.rows.filter(row => `${row.name} ${row.offer_id}`.toLocaleLowerCase('ru').includes(query));
   $('profit-count').textContent = `Товары · ${quantity(rows.length)} из ${quantity(r.rows.length)}`;
-  $('profit-list').innerHTML = rows.map(row => {
-    const profit = rowProfit(row), threshold = row.cost_cents == null || row.average_fee_cents == null ? null : BigInt(row.cost_cents) + BigInt(row.average_fee_cents);
-    return `<article class="product profit-card"><h3>${escape(row.name)}</h3><p class="article">${escape(row.offer_id)}</p><dl class="metrics">${valueMetric('Заказано', quantity(row.ordered))}${valueMetric('Выкуплено', quantity(row.redeemed))}${valueMetric('Возвращено', quantity(row.returned))}${valueMetric('Выручка с возвратами', money(row.revenue_cents))}${valueMetric('Оплата покупателей', money(row.buyer_paid_cents))}${valueMetric('Доплаты Ozon', money(row.ozon_subsidy_cents))}${valueMetric('Удержания Ozon', money(row.fees_cents))}${valueMetric('Средние удержания / шт.', money(row.average_fee_cents))}</dl><button class="cost-button" data-cost="${row.product_id}"${states.profit.busy || savingCost ? ' disabled' : ''}><span>Себестоимость: <strong>${row.cost_cents == null ? 'не задана' : money(row.cost_cents)}</strong></span><span>Изменить ↗</span></button><p class="hint">Порог стоимости: <strong>${money(threshold)}</strong></p><button class="cost-button" data-target="${row.product_id}"><span>Желаемая прибыль / шт.: <strong>${money(effectiveTarget(parseCost($('target-profit').value),targetOverrides,row.product_id))}</strong> · ${Object.hasOwn(targetOverrides,row.product_id) ? 'индивидуальная' : 'общая'}</span><span>Изменить ↗</span></button>${minimumMarkup(row)}<div class="result-line"><div><span>Прибыль</span><strong class="${profit == null ? '' : profit < 0n ? 'negative' : 'positive'}">${profit == null ? 'Задайте себестоимость' : money(profit)}</strong></div><div><span>Маржа</span><strong>${margin(row)}</strong></div></div></article>`;
-  }).join('') || empty('Товаров не найдено', 'Измените название или артикул в поиске.');
+  const openProducts = new Set([...$('profit-list').querySelectorAll('details[data-product][open]')].map(el => el.dataset.product));
+  const card = row => {
+    const average = r.average_fee_basis === "completed_units" ? row.average_fee_cents : null;
+    const profit = rowProfit(row), threshold = row.cost_cents == null || average == null ? null : BigInt(row.cost_cents) + BigInt(average);
+    return `<details class="product profit-card" data-product="${escape(row.product_id)}"${openProducts.has(String(row.product_id)) ? ' open' : ''}><summary><div><h3>${escape(row.name)}</h3><p class="article">${escape(row.offer_id)}</p></div><strong class="${profit == null ? '' : profit < 0n ? 'negative' : 'positive'}">${profit == null ? '—' : (profit > 0n ? '+' : '') + money(profit)}</strong></summary><div class="product-body"><details class="expense-detail"><summary>Продажи и удержания</summary><dl class="metrics">${valueMetric('Заказано', quantity(row.ordered))}${valueMetric('Выкуплено', quantity(row.redeemed))}${valueMetric('Возвращено', quantity(row.returned))}${valueMetric('Выручка Ozon с учётом возвратов', money(row.revenue_cents))}${valueMetric('Оплата покупателей', money(row.buyer_paid_cents))}${valueMetric('Доплаты Ozon', money(row.ozon_subsidy_cents))}${valueMetric('Удержания Ozon', money(row.fees_cents))}${valueMetric('Выручка магазина', money(BigInt(row.revenue_cents) - BigInt(row.fees_cents)))}${valueMetric('Средние удержания на завершённую ед.', money(average))}</dl></details><button class="cost-button" data-cost="${row.product_id}"${states.profit.busy || savingCost ? ' disabled' : ''}><span>Себестоимость: <strong>${row.cost_cents == null ? 'не задана' : money(row.cost_cents)}</strong></span><span>Изменить ↗</span></button><p class="hint">Порог стоимости: <strong>${money(threshold)}</strong></p><button class="cost-button" data-target="${row.product_id}"><span>Желаемая прибыль / шт.: <strong>${money(effectiveTarget(globalTarget,targetOverrides,row.product_id))}</strong> · ${Object.hasOwn(targetOverrides,row.product_id) ? 'индивидуальная' : 'общая'}</span><span>Изменить ↗</span></button>${minimumMarkup(row)}${ordersMarkup(row)}<div class="result-line"><div><span>Прибыль</span><strong class="${profit == null ? '' : profit < 0n ? 'negative' : 'positive'}">${profit == null ? 'Задайте себестоимость' : money(profit)}</strong></div><div><span>Маржа</span><strong>${margin(row)}</strong></div></div></div></details>`;
+  };
+  const groups = [
+    ['positive', 'Прибыльные', []],
+    ['negative', 'Неприбыльные', []],
+    ['unknown', 'Без расчёта прибыли', []],
+  ];
+  for (const row of rows) {
+    const profit = rowProfit(row);
+    groups[profit == null ? 2 : profit > 0n ? 0 : 1][2].push(row);
+  }
+  $('profit-list').innerHTML = groups.filter(([, , items]) => items.length).map(([key, label, items]) =>
+    `<details class="profit-group ${key}" data-profit-group="${key}"${collapsedProfitGroups.has(key) ? '' : ' open'}><summary>${label} · ${quantity(items.length)}</summary><div class="product-list">${items.map(card).join('')}</div></details>`
+  ).join('') || empty('Товаров не найдено', 'Измените название или артикул в поиске.');
 }
+$('profit-list').addEventListener('toggle', event => {
+  const group = event.target.dataset.profitGroup;
+  if (!group) return;
+  if (event.target.open) collapsedProfitGroups.delete(group);
+  else collapsedProfitGroups.add(group);
+}, true);
 function syncControls() {
   for (const kind of ['forecast','profit']) {
     const form = $(`${kind}-form`);
@@ -150,7 +246,9 @@ function syncPeriod() {
   $('profit-days').disabled = dates || states.profit.busy || savingCost;
   $('date-from').disabled = $('date-to').disabled = !dates || states.profit.busy || savingCost;
   const today = todayInZone(states.profit.report?.timezone ?? 'Europe/Moscow');
-  $('date-from').max = $('date-to').max = today;
+  $('calendar-open').disabled = !dates || states.profit.busy || savingCost;
+  $('calendar-open').textContent = $('date-from').value && $('date-to').value
+    ? `Выбрать даты · ${$('date-from').value} — ${$('date-to').value}` : 'Выбрать даты';
   const range = currentRange();
   $('profit-range').textContent = range && validRange(range.from, range.to, today) ? `${dateLabel(range.from)} — ${dateLabel(range.to)} · обе даты включены` : 'Выберите от 1 до 365 дней, не позднее сегодня.';
 }
@@ -166,6 +264,98 @@ $('period-presets').addEventListener('click', event => {
   $('date-from').value = range.from; $('date-to').value = range.to;
   syncPeriod();
 });
+const isoDay = date => date.toISOString().slice(0, 10);
+const utcDay = value => new Date(value + 'T00:00:00Z');
+const monthStart = date => new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1));
+const shiftMonth = (date, offset) => new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + offset, 1));
+let visibleMonth, rangeStart, rangeEnd, choosingEnd;
+function renderCalendar() {
+  const today = todayInZone();
+  const earliest = daysRange(365, today).from;
+  const grid = $('calendar-grid');
+  $('calendar-month').textContent = new Intl.DateTimeFormat('ru-RU', {year:'numeric', month:'long', timeZone:'UTC'}).format(visibleMonth);
+  $('calendar-selection').textContent = choosingEnd ? `Начало ${rangeStart}. Выберите конец.` : `${rangeStart} — ${rangeEnd}`;
+  $('calendar-apply').disabled = choosingEnd || !validRange(rangeStart, rangeEnd, today) || rangeStart < earliest;
+  $('month-prev').disabled = visibleMonth <= monthStart(utcDay(earliest));
+  $('month-next').disabled = visibleMonth >= monthStart(utcDay(today));
+  grid.innerHTML = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map(day => `<span>${day}</span>`).join('');
+  for (let i = 0; i < (visibleMonth.getUTCDay() + 6) % 7; i++) grid.append(document.createElement('span'));
+  const last = shiftMonth(visibleMonth, 1);
+  for (let date = new Date(visibleMonth); date < last; date.setUTCDate(date.getUTCDate() + 1)) {
+    const value = isoDay(date);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = date.getUTCDate();
+    button.dataset.day = value;
+    button.disabled = value < earliest || value > today;
+    button.setAttribute('aria-label', value);
+    button.setAttribute('aria-pressed', String(value >= rangeStart && value <= rangeEnd));
+    grid.append(button);
+  }
+}
+$('calendar-open').addEventListener('click', () => {
+  rangeStart = $('date-from').value;
+  rangeEnd = $('date-to').value;
+  choosingEnd = false;
+  visibleMonth = monthStart(utcDay(rangeEnd || todayInZone()));
+  renderCalendar();
+  $('calendar-dialog').showModal();
+});
+for (const [id, step] of [['month-prev', -1], ['month-next', 1]]) {
+  $(id).addEventListener('click', () => { visibleMonth = shiftMonth(visibleMonth, step); renderCalendar(); });
+}
+$('calendar-grid').addEventListener('click', event => {
+  const day = event.target.dataset.day;
+  if (!day) return;
+  if (choosingEnd) {
+    rangeEnd = day;
+    if (rangeEnd < rangeStart) [rangeStart, rangeEnd] = [rangeEnd, rangeStart];
+  } else {
+    rangeStart = rangeEnd = day;
+  }
+  choosingEnd = !choosingEnd;
+  renderCalendar();
+});
+$('calendar-cancel').addEventListener('click', () => $('calendar-dialog').close());
+$('calendar-apply').addEventListener('click', () => {
+  $('date-from').value = rangeStart;
+  $('date-to').value = rangeEnd;
+  syncPeriod();
+  $('calendar-dialog').close();
+});
+const recentLimits = new Map();
+let recentSelection, recentRequest = 0;
+$('recent-dialog').addEventListener('close', () => { recentRequest++; });
+$('recent-close').addEventListener('click', closeDetailDialog);
+$('recent-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const {id,before} = recentSelection;
+  const limit = Number($('recent-limit').value);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) return;
+  recentLimits.set(id, limit);
+  const run = ++recentRequest;
+  const results = $('recent-results');
+  $('recent-submit').disabled = true;
+  results.textContent = 'Ищем заказы FBO и FBS…';
+  try {
+    const data = await request('/api/v1/profitability/recent-orders?' + new URLSearchParams({product_id:id,before,limit}));
+    if (run !== recentRequest) return;
+    const p = data.profitability;
+    const finance = p
+      ? `<h3>Рентабельность последних заказов</h3><p>Начисления по ${quantity(p.orders_with_accruals)} из ${quantity(data.orders.length)} отправлений</p><p>Выкуплено ${quantity(p.redeemed)} · возвращено ${quantity(p.returned)}</p><p>Выручка ${money(p.revenue_cents)} · удержания ${money(p.fees_cents)}</p><p>Средние удержания на завершённую ед. ${money(p.average_fee_basis === "completed_units" ? p.average_fee_cents : null)}</p><p><strong>${p.profit_cents == null ? 'Задайте себестоимость для расчёта прибыли' : 'Прибыль ' + money(p.profit_cents)}</strong>${p.margin_percent == null ? '' : ' · маржа ' + escape(p.margin_percent) + '%'}</p>`
+      : data.orders.length ? `<p>${escape(data.finance_warning || 'Начисления по этим заказам пока не найдены')}</p>` : '';
+    results.innerHTML = `<p>${data.orders.length ? `Найдено ${data.orders.length} из ${limit}` : 'Заказы не найдены'} · история с ${escape(data.searched_from)}</p>` +
+      (data.used_earlier_orders ? "<p>По последним заказам начислений пока нет. Использованы более ранние.</p>" : "") + finance +
+      (data.orders.length ? minimumMarkup({...data,cost_cents:p?.cost_cents}, effectiveTarget(globalTarget,targetOverrides,id)) : '') +
+      (data.minimum_price_warning ? `<p>${escape(data.minimum_price_warning)}</p>` : '') +
+      data.orders.map(order => orderButton(order, data.timezone)).join('');
+  } catch (error) {
+    if (run === recentRequest) results.textContent = error.message;
+  } finally {
+    if (run === recentRequest) $('recent-submit').disabled = false;
+  }
+});
+
 async function request(path, options = {}, timeout = 210000) {
   const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeout);
   try {
@@ -252,16 +442,21 @@ $('profit-list').addEventListener('click', event => {
   const row = states.profit.report.rows.find(r => r.product_id === button.dataset.cost);
   editingId = row.product_id;
   $('cost-product').textContent = `${row.name} · ${row.offer_id}`;
-  $('cost-value').value = row.cost_cents == null ? '' : `${Math.floor(row.cost_cents/100)},${String(row.cost_cents%100).padStart(2,'0')}`;
+  $('cost-value').value = wholeRublesInput(row.cost_cents);
   message('cost-error',''); $('cost-dialog').showModal(); $('cost-value').focus();
 });
 $('cost-cancel').addEventListener('click', () => { if (!savingCost) $('cost-dialog').close(); });
 $('cost-dialog').addEventListener('cancel', event => { if (savingCost) event.preventDefault(); });
 $('cost-form').addEventListener('submit', async event => {
   event.preventDefault();
-  const cost = parseCost($('cost-value').value), id = editingId;
-  if (cost == null) {message('cost-error','Введите сумму от 0 до 1 000 000 000 ₽, не более двух знаков после запятой.'); return;}
+  const cost = parseWholeRubles($('cost-value').value), id = editingId;
+  if (cost == null) {message('cost-error','Введите целое число от 0 до 1 000 000 000 ₽.'); return;}
   if (savingCost || states.profit.busy) return;
+  const previous = states.profit.report.rows.find(row => row.product_id === id)?.cost_cents;
+  if (cost === parseWholeRubles(wholeRublesInput(previous))) {
+    $('cost-dialog').close();
+    return;
+  }
   savingCost = true; message('cost-error',''); syncControls();
   $('cost-save').disabled = $('cost-cancel').disabled = $('cost-value').disabled = true;
   $('cost-save').textContent = 'Сохраняем на сервере…';
