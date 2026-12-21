@@ -30,3 +30,13 @@
 #profit-report .profit-breakdown{padding:0;border:0}
 #forecast-form,#profit-form{padding:12px}
 #forecast-form .primary,#profit-form .primary{background:#1755e8}
+
+/* Keep the product heading visible while scrolling its details. */
+#profit-list .profit-group>.product-list{overflow:visible;gap:8px;border:0;background:transparent}
+#profit-list .profit-group>.product-list>.profit-card{overflow:visible;border:1px solid var(--line);border-radius:16px}
+#profit-list .profit-card[open]>summary{position:sticky;top:env(safe-area-inset-top,0px);z-index:2;background:#e5edff;border-radius:15px 15px 0 0}
+#profit-list .profit-card>summary>div{min-width:0}
+.profit-card .profit-key-metrics{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0;background:#edf3ff;border-radius:10px;padding:10px}
+.profit-key-metrics dd{font-weight:700}
+.profit-section{border-top:1px solid var(--line);padding-bottom:4px}
+.profit-section>summary{cursor:pointer;min-height:44px;padding:12px 0;font-weight:650}

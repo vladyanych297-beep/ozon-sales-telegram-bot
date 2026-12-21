@@ -198,11 +198,32 @@ function renderProfitList() {
   const query = $('profit-search').value.trim().toLocaleLowerCase('ru');
   const rows = r.rows.filter(row => `${row.name} ${row.offer_id}`.toLocaleLowerCase('ru').includes(query));
   $('profit-count').textContent = `Товары · ${quantity(rows.length)} из ${quantity(r.rows.length)}`;
-  const openProducts = new Set([...$('profit-list').querySelectorAll('details[data-product][open]')].map(el => el.dataset.product));
+  const openProducts = new Map([...$('profit-list').querySelectorAll('details[data-product]')].map(el =>
+    [el.dataset.product, {open: el.open, sections: new Set([...el.querySelectorAll('[data-section][open]')].map(section => section.dataset.section))}]));
   const card = row => {
-    const average = r.average_fee_basis === "completed_units" ? row.average_fee_cents : null;
-    const profit = rowProfit(row), threshold = row.cost_cents == null || average == null ? null : BigInt(row.cost_cents) + BigInt(average);
-    return `<details class="product profit-card" data-product="${escape(row.product_id)}"${openProducts.has(String(row.product_id)) ? ' open' : ''}><summary><div><h3>${escape(row.name)}</h3><p class="article">${escape(row.offer_id)}</p></div><strong class="${profit == null ? '' : profit < 0n ? 'negative' : 'positive'}">${profit == null ? '—' : (profit > 0n ? '+' : '') + money(profit)}</strong></summary><div class="product-body"><details class="expense-detail"><summary>Продажи и удержания</summary><dl class="metrics">${valueMetric('Заказано', quantity(row.ordered))}${valueMetric('Выкуплено', quantity(row.redeemed))}${valueMetric('Возвращено', quantity(row.returned))}${valueMetric('Выручка Ozon с учётом возвратов', money(row.revenue_cents))}${valueMetric('Оплата покупателей', money(row.buyer_paid_cents))}${valueMetric('Доплаты Ozon', money(row.ozon_subsidy_cents))}${valueMetric('Удержания Ozon', money(row.fees_cents))}${valueMetric('Выручка магазина', money(BigInt(row.revenue_cents) - BigInt(row.fees_cents)))}${valueMetric('Средние удержания на завершённую ед.', money(average))}</dl></details><button class="cost-button" data-cost="${row.product_id}"${states.profit.busy || savingCost ? ' disabled' : ''}><span>Себестоимость: <strong>${row.cost_cents == null ? 'не задана' : money(row.cost_cents)}</strong></span><span>Изменить ↗</span></button><p class="hint">Порог стоимости: <strong>${money(threshold)}</strong></p><button class="cost-button" data-target="${row.product_id}"><span>Желаемая прибыль / шт.: <strong>${money(effectiveTarget(globalTarget,targetOverrides,row.product_id))}</strong> · ${Object.hasOwn(targetOverrides,row.product_id) ? 'индивидуальная' : 'общая'}</span><span>Изменить ↗</span></button>${minimumMarkup(row)}${ordersMarkup(row)}<div class="result-line"><div><span>Прибыль</span><strong class="${profit == null ? '' : profit < 0n ? 'negative' : 'positive'}">${profit == null ? 'Задайте себестоимость' : money(profit)}</strong></div><div><span>Маржа</span><strong>${margin(row)}</strong></div></div></div></details>`;
+    const average = r.average_fee_basis === 'completed_units' ? row.average_fee_cents : null;
+    const profit = rowProfit(row);
+    const profitLabel = profit == null ? '—' : (profit > 0n ? '+' : '') + money(profit);
+    const profitColor = profit == null ? '' : profit < 0n ? 'negative' : 'positive';
+    const threshold = row.cost_cents == null || average == null ? null : BigInt(row.cost_cents) + BigInt(average);
+    const target = effectiveTarget(globalTarget, targetOverrides, row.product_id);
+    const minimums = row.minimum_price_excluded ? [] : (row.minimum_price_bases ?? []).flatMap(basis => {
+      const price = minimumPrice(row.cost_cents, target, basis);
+      return price == null ? [] : [`${escape(basis.scheme)} ${money(price * 100n)}`];
+    });
+    const saved = openProducts.get(String(row.product_id));
+    const section = (id, title, body) =>
+      `<details class="profit-section" data-section="${id}"${saved?.sections.has(id) ? ' open' : ''}><summary>${title}</summary>${body}</details>`;
+    return `<details class="product profit-card" data-product="${escape(row.product_id)}"${saved?.open ? ' open' : ''}>
+      <summary><div><h3>${escape(row.name)}</h3><p class="article">${escape(row.offer_id)}</p></div><strong class="${profitColor}">${profitLabel}</strong></summary>
+      <div class="product-body">
+        <dl class="metrics profit-key-metrics">${valueMetric('Прибыль', profitLabel)}${valueMetric('Маржа', margin(row))}
+          <div><dt>Мин. цена</dt><dd>${minimums.join('<br>') || '—'}</dd></div></dl>
+        ${section('finance', 'Продажи и удержания', `<dl class="metrics">${valueMetric('Заказано', quantity(row.ordered))}${valueMetric('Выкуплено', quantity(row.redeemed))}${valueMetric('Возвращено', quantity(row.returned))}${valueMetric('Выручка Ozon с учётом возвратов', money(row.revenue_cents))}${valueMetric('Оплата покупателей', money(row.buyer_paid_cents))}${valueMetric('Доплаты Ozon', money(row.ozon_subsidy_cents))}${valueMetric('Удержания Ozon', money(row.fees_cents))}${valueMetric('Выручка магазина', money(BigInt(row.revenue_cents) - BigInt(row.fees_cents)))}${valueMetric('Средние удержания на завершённую ед.', money(average))}</dl>`)}
+        ${section('cost', 'Себестоимость', `<button class="cost-button" data-cost="${row.product_id}"${states.profit.busy || savingCost ? ' disabled' : ''}><span>Себестоимость: <strong>${row.cost_cents == null ? 'не задана' : money(row.cost_cents)}</strong></span><span>Изменить ↗</span></button><p class="hint">Порог стоимости: <strong>${money(threshold)}</strong></p><button class="cost-button" data-target="${row.product_id}"><span>Желаемая прибыль / шт.: <strong>${money(effectiveTarget(globalTarget,targetOverrides,row.product_id))}</strong> · ${Object.hasOwn(targetOverrides,row.product_id) ? 'индивидуальная' : 'общая'}</span><span>Изменить ↗</span></button>${minimumMarkup(row, target)}`)}
+        ${section('orders', 'Заказы', ordersMarkup(row))}
+      </div>
+    </details>`;
   };
   const groups = [
     ['positive', 'Прибыльные', []],

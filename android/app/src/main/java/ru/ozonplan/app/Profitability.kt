@@ -298,6 +298,7 @@ internal fun ProfitabilityScreen(server: String, onBack: () -> Unit, model: Prof
                 }
             }, confirmButton = { TextButton(onClick = { orderDetail = null }) { Text("Назад") } })
     }
+    var expandedProduct by rememberSaveable(server) { mutableStateOf<String?>(null) }
     val reportListState = androidx.compose.foundation.lazy.rememberLazyListState()
     val recentRow = rows.find { it.id == recentId }
     BackHandler(enabled = recentRow == null, onBack = onBack)
@@ -418,7 +419,8 @@ internal fun ProfitabilityScreen(server: String, onBack: () -> Unit, model: Prof
         .groupBy { ProfitGroup.forProfit(it.profit) }
     reportUiState.SaveableStateProvider("report") {
         Scaffold(bottomBar = { Text("© ESI.Company · ${BuildConfig.VERSION_NAME}", Modifier.navigationBarsPadding().padding(12.dp)) }) { padding ->
-            LazyColumn(state = reportListState, modifier = Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.fillMaxSize().padding(padding)) {
+            LazyColumn(state = reportListState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
                     TextButton(onClick = onBack) { Text("← План поставок") }
                     Text("Рентабельность", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
@@ -528,8 +530,8 @@ internal fun ProfitabilityScreen(server: String, onBack: () -> Unit, model: Prof
                         Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(containerColor = group.tint)) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                var expanded by rememberSaveable(row.id) { mutableStateOf(false) }
-                                TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+                                val expanded = expandedProduct == row.id
+                                TextButton(onClick = { expandedProduct = if (expanded) null else row.id }, modifier = Modifier.fillMaxWidth()) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
                                             Text(row.name, fontWeight = FontWeight.Bold)
@@ -540,6 +542,29 @@ internal fun ProfitabilityScreen(server: String, onBack: () -> Unit, model: Prof
                                     }
                                 }
                                 if (expanded) {
+                                    val chosenTarget = effectiveTarget(targetCents, individualTarget(row.id))
+                                    val sourceRows = report?.getJSONArray("rows")
+                                    val priceRow = sourceRows?.let { source -> (0 until source.length()).map { source.getJSONObject(it) }.find { it.getString("product_id") == row.id } }
+                                    val bases = priceRow?.optJSONArray("minimum_price_bases")
+                                    val minimums = if (priceRow?.optBoolean("minimum_price_excluded") == true) emptyList() else
+                                        (0 until (bases?.length() ?: 0)).mapNotNull { i ->
+                                            val basis = requireNotNull(bases).getJSONObject(i)
+                                            minimumPriceRubles(row.cost, chosenTarget, basis)?.let {
+                                                "${basis.getString("scheme")} ${groupThousands(it.toString())} ₽"
+                                            }
+                                        }
+                                    Surface(color = Color(0xFFE5EDFF), shape = RoundedCornerShape(10.dp)) {
+                                        Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            listOf("Прибыль" to (row.profit?.let(::currency) ?: "—"),
+                                                "Маржа" to (row.margin ?: "—"),
+                                                "Мин. цена" to minimums.joinToString("\n").ifEmpty { "—" }).forEach { (label, value) ->
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(label, style = MaterialTheme.typography.labelSmall)
+                                                    Text(value, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+                                    }
                                     var showFinancialDetails by rememberSaveable { mutableStateOf(false) }
                                     TextButton(onClick = { showFinancialDetails = !showFinancialDetails }) {
                                         Text(if (showFinancialDetails) "Скрыть показатели" else "Продажи и удержания")
@@ -554,28 +579,30 @@ internal fun ProfitabilityScreen(server: String, onBack: () -> Unit, model: Prof
                                         Text("Выручка магазина: ${currency(row.revenue - row.fees)}")
                                         Text("Средние удержания на завершённую единицу: ${row.averageFee?.let(::currency) ?: "—"}")
                                     }
-                                    TextButton(onClick = { editId = row.id; costText = wholeRublesInput(row.cost) }, enabled = !state.saving && !state.loading) {
-                                        Text("Себестоимость: ${row.cost?.let(::currency) ?: "не задана"} · Изменить")
+                                    var showCost by rememberSaveable { mutableStateOf(false) }
+                                    TextButton(onClick = { showCost = !showCost }) { Text("Себестоимость ${if (showCost) "▴" else "▾"}") }
+                                    if (showCost) {
+                                        TextButton(onClick = { editId = row.id; costText = wholeRublesInput(row.cost) }, enabled = !state.saving && !state.loading) {
+                                            Text("Себестоимость: ${row.cost?.let(::currency) ?: "не задана"} · Изменить")
+                                        }
+                                        Text("Порог стоимости: ${row.costThreshold?.let(::currency) ?: "—"}", fontWeight = FontWeight.SemiBold)
+                                        TextButton(onClick = {
+                                            targetEditId = row.id
+                                            targetText = wholeRublesInput(chosenTarget)
+                                        }) {
+                                            Text("Желаемая прибыль / шт.: ${chosenTarget?.let(::currency) ?: "—"} · ${if (individualTarget(row.id) != null) "индивидуальная" else "общая"} · Изменить")
+                                        }
                                     }
-                                    Text("Порог стоимости: ${row.costThreshold?.let(::currency) ?: "—"}", fontWeight = FontWeight.SemiBold)
-                                    val chosenTarget = effectiveTarget(targetCents, individualTarget(row.id))
-                                    TextButton(onClick = {
-                                        targetEditId = row.id
-                                        targetText = wholeRublesInput(chosenTarget)
-                                    }) {
-                                        Text("Желаемая прибыль / шт.: ${chosenTarget?.let(::currency) ?: "—"} · ${if (individualTarget(row.id) != null) "индивидуальная" else "общая"} · Изменить")
-                                    }
-                                    val sourceRows = report?.getJSONArray("rows")
-                                    val priceRow = sourceRows?.let { source -> (0 until source.length()).map { source.getJSONObject(it) }.find { it.getString("product_id") == row.id } }
                                     var showOrders by rememberSaveable { mutableStateOf(false) }
                                     val orderItems = priceRow?.optJSONArray("orders")
-                                    TextButton(onClick = {
-                                        focusManager.clearFocus()
-                                        recentLimit = recentPrefs.getInt("$server|${row.id}", 3).toString()
-                                        recentId = row.id
-                                    }) { Text("Заказы до периода") }
-                                    if (row.ordered > 0L) TextButton(onClick = { showOrders = !showOrders }) { Text("Заказы и даты ${if (showOrders) "▴" else "▾"}") }
+                                    TextButton(onClick = { showOrders = !showOrders }) { Text("Заказы ${if (showOrders) "▴" else "▾"}") }
                                     if (showOrders) {
+                                        TextButton(onClick = {
+                                            focusManager.clearFocus()
+                                            recentLimit = recentPrefs.getInt("$server|${row.id}", 3).toString()
+                                            recentId = row.id
+                                        }) { Text("Заказы до периода") }
+
                                         if (orderItems == null) Text("Обновите отчёт, чтобы загрузить даты заказов.")
                                         else if (orderItems.length() == 0) Text("Заказов за период нет.")
                                         else {
@@ -587,7 +614,7 @@ internal fun ProfitabilityScreen(server: String, onBack: () -> Unit, model: Prof
                                             }
                                         }
                                     }
-                                    val bases = priceRow?.optJSONArray("minimum_price_bases")
+                                    if (showCost) {
                                     if (priceRow?.optBoolean("minimum_price_excluded") == true) {
                                         Text("Минимальная цена: исключено из расчёта")
                                     } else if (bases == null || bases.length() == 0) {
@@ -601,14 +628,32 @@ internal fun ProfitabilityScreen(server: String, onBack: () -> Unit, model: Prof
                                         Text("Минимальная цена ${basis.optString("scheme")}: ${minimum?.let { groupThousands(it.toString()) + " ₽" } ?: "Недостаточно данных"}", fontWeight = FontWeight.Bold)
                                         Text("${basis.optLong("units")} успешных шт. · комиссия ${basis.optString("commission_rate").toBigDecimalOrNull()?.multiply(BigDecimal(100))}% · эквайринг ≈ ${basis.optString("acquiring_rate").toBigDecimalOrNull()?.multiply(BigDecimal(100))}%", style = MaterialTheme.typography.bodySmall)
                                     }
-                                    Text("Прибыль: ${row.profit?.let(::currency) ?: "задайте себестоимость"}",
-                                        color = group.textColor, fontWeight = FontWeight.Bold)
-                                    Text("Маржинальность: ${row.margin ?: "—"}")
+                                    }
                                 }
                             }
                         }
                     }
                 }
+            }
+            val pinnedItem = reportListState.layoutInfo.visibleItemsInfo.firstOrNull {
+                it.offset + it.size > 0
+            }
+            if (pinnedItem != null && pinnedItem.key == expandedProduct && pinnedItem.offset < -24) {
+                rows.find { it.id == expandedProduct }?.let { row ->
+                    Surface(color = Color(0xFFE5EDFF), shadowElevation = 3.dp,
+                        modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 20.dp)) {
+                        Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(row.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    fontWeight = FontWeight.Bold)
+                                Text(row.offer, style = MaterialTheme.typography.labelSmall)
+                            }
+                            TextButton(onClick = { expandedProduct = null }) { Text("Свернуть") }
+                        }
+                    }
+                }
+            }
             }
         }
     }
