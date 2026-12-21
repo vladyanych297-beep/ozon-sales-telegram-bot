@@ -15,6 +15,7 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import java.security.MessageDigest
 import java.time.LocalDate
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -527,10 +528,16 @@ internal fun ProfitabilityScreen(server: String, onBack: () -> Unit, model: Prof
                         }
                     }
                     items(if (collapsed) emptyList() else groupedRows, key = { it.id }) { row ->
-                        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = group.tint)) {
+                        val expanded = expandedProduct == row.id
+                        Card(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = if (expanded) 8.dp else 0.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(if (expanded) 2.dp else 1.dp,
+                                if (expanded) Color(0xFF5277BB) else Color(0xFFBEC6D5)),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (expanded) Color(0xFFE1EBFF) else group.tint),
+                        ) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                val expanded = expandedProduct == row.id
                                 TextButton(onClick = { expandedProduct = if (expanded) null else row.id }, modifier = Modifier.fillMaxWidth()) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
@@ -640,7 +647,7 @@ internal fun ProfitabilityScreen(server: String, onBack: () -> Unit, model: Prof
             }
             if (pinnedItem != null && pinnedItem.key == expandedProduct && pinnedItem.offset < -24) {
                 rows.find { it.id == expandedProduct }?.let { row ->
-                    Surface(color = Color(0xFFE5EDFF), shadowElevation = 3.dp,
+                    Surface(color = Color(0xFFD3E2FF), shadowElevation = 3.dp,
                         modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 20.dp)) {
                         Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically) {
