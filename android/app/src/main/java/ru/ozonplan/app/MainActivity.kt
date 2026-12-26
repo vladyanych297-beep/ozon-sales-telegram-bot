@@ -9,6 +9,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -116,6 +117,17 @@ fun ForecastScreen(model: ForecastViewModel = viewModel()) {
         }
     }
     val screenState = rememberSaveableStateHolder()
+    var calendarOpen by rememberSaveable { mutableStateOf(false) }
+    var salesEnd by rememberSaveable { mutableStateOf<String?>(null) }
+    val endDate = salesEnd?.let { java.time.LocalDate.parse(it) }
+        ?: java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow"))
+    val startDate = endDate.minusDays((state.salesDays ?: 1).toLong() - 1)
+    if (calendarOpen) {
+        SalesCalendar(startDate.toString(), endDate.toString(), { calendarOpen = false }) { start, end ->
+            salesEnd = end.toString()
+            model.setSalesPeriod((end.toEpochDay() - start.toEpochDay() + 1).toString())
+        }
+    }
     var analytics by rememberSaveable { mutableStateOf(false) }
     if (analytics) {
         androidx.activity.compose.BackHandler { analytics = false }
@@ -123,11 +135,11 @@ fun ForecastScreen(model: ForecastViewModel = viewModel()) {
         val groups = remember(report) {
             report?.rows.orEmpty().flatMap { row ->
                 row.clusters.filter { it.sales > 0 }.map { cluster ->
-                    Triple(cluster.name, row.offerId + " · " + row.name, cluster.sales)
+                    Triple(cluster.name, row, cluster)
                 }
-            }.groupBy { it.first }.entries.sortedByDescending { group -> group.value.sumOf { it.third } }
+            }.groupBy { it.first }.entries.sortedByDescending { group -> group.value.sumOf { it.third.sales } }
         }
-        val total = groups.sumOf { group -> group.value.sumOf { it.third } }
+        val total = groups.sumOf { group -> group.value.sumOf { it.third.sales } }
         Scaffold(containerColor = Canvas) { padding ->
             LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -143,7 +155,7 @@ fun ForecastScreen(model: ForecastViewModel = viewModel()) {
                     }
                 }
                 items(groups, key = { it.key }) { group ->
-                    val count = group.value.sumOf { it.third }
+                    val count = group.value.sumOf { it.third.sales }
                     var open by rememberSaveable { mutableStateOf(false) }
                     Surface(onClick = { open = !open }, shape = RoundedCornerShape(16.dp), color = Color.White) {
                         Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -151,9 +163,10 @@ fun ForecastScreen(model: ForecastViewModel = viewModel()) {
                             Text("${formatQuantity(count)} шт. · %.1f %%".format(count * 100.0 / total), color = Blue)
                             LinearProgressIndicator(progress = { count.toFloat() / total },
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
-                            if (open) group.value.sortedByDescending { it.third }.forEach { product ->
-                                Text("${formatQuantity(product.third)} шт. · ${product.second}", fontSize = 14.sp,
-                                    modifier = Modifier.padding(vertical = 6.dp))
+                            if (open) group.value.sortedByDescending { it.third.sales }.forEach { product ->
+                                key(product.second.id) {
+                                    ClusterProduct(product.second.name, product.third)
+                                }
                             }
                         }
                     }
@@ -252,7 +265,7 @@ fun ForecastScreen(model: ForecastViewModel = viewModel()) {
                             Row(verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 OutlinedTextField(value = state.salesPeriod,
-                                    onValueChange = model::setSalesPeriod,
+                                    onValueChange = { salesEnd = null; model.setSalesPeriod(it) },
                                     label = { Text("Продажи, дней") }, singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                     isError = state.salesDays == null, modifier = Modifier.weight(1f),
@@ -267,7 +280,12 @@ fun ForecastScreen(model: ForecastViewModel = viewModel()) {
                                 Text("Для обоих периодов введите от 1 до 365 дней",
                                     color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                             }
-                            Button(onClick = model::refresh,
+                            OutlinedButton(onClick = { calendarOpen = true }, enabled = !state.loading,
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                                Text(if (state.salesDays == null) "Выбрать период продаж" else
+                                    "Период · ${dateLabel(startDate.toString())} — ${dateLabel(endDate.toString())}")
+                            }
+                            Button(onClick = { model.refresh(salesEnd) },
                                 enabled = !state.loading && state.days != null && state.salesDays != null,
                                 modifier = Modifier.fillMaxWidth().height(52.dp).padding(top = 8.dp),
                                 shape = RoundedCornerShape(14.dp)) {
@@ -487,3 +505,63 @@ private fun dateLabel(value: String): String = runCatching {
 private fun timeLabel(value: String): String = runCatching {
     OffsetDateTime.parse(value).format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"))
 }.getOrDefault(value)
+
+@Composable
+private fun ClusterProduct(name: String, cluster: ClusterStock) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    HorizontalDivider(color = Canvas)
+    Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(name, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Text("${formatQuantity(cluster.sales)} шт.", fontWeight = FontWeight.Bold)
+        Text(if (expanded) "▴" else "▾", color = Blue)
+    }
+    if (!expanded) return
+    val orders = remember(cluster) { cluster.postings.groupBy { it.order } }
+    if (orders.isEmpty()) Text("Обновите план для просмотра заказов", color = Muted)
+    orders.forEach { (order, postings) ->
+        key(order) {
+            var show by rememberSaveable { mutableStateOf(false) }
+            Surface(onClick = { show = !show }, color = Canvas, shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    Row {
+                        Text("№ $order", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text("${formatQuantity(postings.sumOf { it.units })} шт.", color = Blue)
+                    }
+                    Text(timeLabel(postings.first().placed) + if (show) " ▴" else " ▾",
+                        fontSize = 12.sp, color = Muted)
+                    if (show) postings.forEach { posting ->
+                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                        Text("Отправление ${posting.number}", fontSize = 13.sp)
+                        Text("${posting.scheme} · ${posting.status} · ${formatQuantity(posting.units)} шт.",
+                            color = Blue, fontSize = 13.sp)
+                        if (posting.revenue == null) {
+                            Text(if (posting.financeUnavailable) "Финансы временно недоступны" else "Пока нет начислений",
+                                color = Muted, fontSize = 13.sp)
+                        } else {
+                            OrderAmount("Выручка", posting.revenue)
+                            OrderAmount("Удержания Ozon", posting.fees)
+                            OrderAmount("Себестоимость", posting.cost)
+                            OrderAmount("Прибыль", posting.profit, true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OrderAmount(label: String, cents: Long?, result: Boolean = false) {
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        Text(label, Modifier.weight(1f), fontSize = 13.sp, color = Muted)
+        Text(cents?.let(::currency) ?: "—", fontSize = 14.sp,
+            fontWeight = if (result) FontWeight.Bold else FontWeight.Normal,
+            color = when {
+                !result || cents == null || cents == 0L -> Ink
+                cents > 0 -> Color(0xFF126445)
+                else -> Color(0xFFAE302A)
+            })
+    }
+}

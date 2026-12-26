@@ -2,7 +2,7 @@ import asyncio
 import hashlib
 import json
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_UP, Decimal
 from unittest.mock import AsyncMock
 
@@ -613,6 +613,43 @@ async def test_cache_is_separate_for_each_sales_period(tmp_path):
     assert client.get_sales.await_count == 2
 
 
+@pytest.mark.asyncio
+async def test_cluster_finances_match_only_posting_and_sku(tmp_path, monkeypatch):
+    from ozon_forecast.profitability import CostInput, CostStore, OrderAccrual
+
+    service, client = make_service(tmp_path)
+    store = CostStore(tmp_path / "profitability.sqlite3")
+    store.save(CostInput(product_id="1", cost_cents=10000))
+    details = tuple(dict(number=n, order=n, scheme="FBS", placed="", status="Доставлено",
+                         sku="10", units=1) for n in ("a", "b"))
+    client.get_sales.return_value = [SaleRow("10", "Товар", 2, "Москва", "FBO", details)]
+    accruals = AsyncMock(return_value=[
+        OrderAccrual("a", "10", 50000, 8000, 1),
+        OrderAccrual("a", "10", 0, 2000),
+        OrderAccrual("a", "11", 70000, 5000, 1),
+    ])
+    monkeypatch.setattr("ozon_forecast.order_income.recent_order_accruals", accruals)
+    report = await service.report(30)
+    first, pending = report.rows[0].clusters[0].postings
+    assert (first.revenue_cents, first.fees_cents, first.profit_cents) == (50000, 10000, 30000)
+    assert pending.profit_cents is None and pending.revenue_cents is None
+
+
+@pytest.mark.asyncio
+async def test_historical_forecast_includes_both_dates(tmp_path):
+    service, client = make_service(tmp_path)
+    current = await service.report(30, 15)
+    end = current.sales_date_to - timedelta(days=20)
+    past = await service.report(30, 15, end)
+    assert past.sales_date_from == end - timedelta(days=14)
+    assert past.sales_date_to == end
+    assert past.rows[0].to_supply == 55
+    client.get_sales.assert_awaited_with(past.sales_date_from, end)
+    assert client.get_sales.await_count == 2
+    with pytest.raises(ValueError):
+        await service.report(30, 15, current.sales_date_to + timedelta(days=1))
+
+
 def test_http_validation_and_upstream_error(tmp_path):
     service, client = make_service(tmp_path)
     client.get_catalog.side_effect = OzonApiError("Нет прав на остатки")
@@ -665,8 +702,8 @@ def test_public_update_metadata_and_apk(tmp_path):
         info = http.get("/api/v1/update")
         assert info.status_code == 200
         assert info.json() == {
-            "version_code": 63,
-            "version_name": "0.8.27",
+            "version_code": 64,
+            "version_name": "0.8.28",
             "size_bytes": len(b"signed-apk-test"),
             "sha256": hashlib.sha256(b"signed-apk-test").hexdigest(),
         }

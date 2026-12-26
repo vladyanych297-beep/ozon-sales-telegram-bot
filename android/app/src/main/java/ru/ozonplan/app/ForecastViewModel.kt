@@ -154,11 +154,11 @@ class ForecastViewModel(application: Application) : AndroidViewModel(application
     }
 
     private suspend fun loadReport(
-        address: String, current: Int, days: Int, salesDays: Int,
+        address: String, current: Int, days: Int, salesDays: Int, salesEnd: String?,
     ) {
         val (report, raw) = withContext(Dispatchers.IO) {
             val raw = serverRequest(
-                address, "/api/v1/forecast?days=$days&sales_days=$salesDays"
+                address, "/api/v1/forecast?days=$days&sales_days=$salesDays" + (salesEnd?.let { "&sales_end=$it" } ?: "")
             )
             parseReport(raw) to raw
         }
@@ -170,10 +170,10 @@ class ForecastViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun refresh() {
+    fun refresh(salesEnd: String? = null) {
         val days = mutable.value.days ?: return
         val salesDays = mutable.value.salesDays ?: return
-        runRequest { address, current -> loadReport(address, current, days, salesDays) }
+        runRequest { address, current -> loadReport(address, current, days, salesDays, salesEnd) }
     }
 
     fun checkForUpdates(force: Boolean = false) {

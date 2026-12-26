@@ -62,6 +62,7 @@
             <label>Продажи, дней<input name="sales_days" id="sales-days" type="number" inputmode="numeric" min="1" max="365" step="1" required value="30"></label>
             <label>Прогноз, дней<input name="days" id="forecast-days" type="number" inputmode="numeric" min="1" max="365" step="1" required value="30"></label>
           </div>
+          <button class="secondary" type="button" id="sales-calendar">Выбрать период продаж</button>
           <button class="primary" type="submit">Обновить</button>
 
           <div id="forecast-loading" class="loading" role="status" hidden><span class="spinner"></span><span>Получаем продажи и остатки от сервера…</span></div>

@@ -20,7 +20,23 @@ class Inventory:
     in_transit: int = 0
 
 
+class SalesPosting(BaseModel):
+    number: str
+    order: str
+    placed: str
+    scheme: str
+    status: str
+    sku: str
+    units: int = Field(gt=0)
+    revenue_cents: int | None = None
+    fees_cents: int | None = None
+    cost_cents: int | None = None
+    profit_cents: int | None = None
+    finance_unavailable: bool = False
+
+
 class ClusterRow(BaseModel):
+    postings: list[SalesPosting] = Field(default_factory=list)
     name: str
     scheme: str = Field(pattern=r"^(FBO|FBS)$")
     sales: int = Field(ge=0)

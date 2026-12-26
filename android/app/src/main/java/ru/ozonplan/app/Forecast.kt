@@ -27,9 +27,17 @@ internal fun selectedClusterMetrics(saved: Set<String>?): Set<ClusterMetric> =
     if (saved == null) ClusterMetric.entries.toSet()
     else ClusterMetric.entries.filter { it.name in saved }.toSet()
 
+data class SalesPosting(
+    val number: String, val order: String, val placed: String,
+    val scheme: String, val status: String, val units: Long,
+    val revenue: Long?, val fees: Long?, val cost: Long?, val profit: Long?,
+    val financeUnavailable: Boolean,
+)
+
 data class ClusterStock(
     val name: String, val scheme: String, val sales: Long,
     val stock: Long, val inTransit: Long,
+    val postings: List<SalesPosting> = emptyList(),
 ) {
     fun toSupply(days: Int, salesDays: Int): Long =
         calculateSupply(sales, days, stock, inTransit, salesDays)
@@ -100,8 +108,18 @@ fun parseReport(text: String): Report {
                 require(raw is Int || raw is Long)
                 return (raw as Number).toLong().also { require(it in 0..1_000_000_000_000L) }
             }
+            val postings = cluster.optJSONArray("postings")
+            val orders = List(postings?.length() ?: 0) { index ->
+                val posting = requireNotNull(postings).getJSONObject(index)
+                fun cents(field: String) = if (posting.isNull(field)) null else posting.getLong(field)
+                SalesPosting(posting.getString("number"), posting.getString("order"),
+                    posting.getString("placed"), posting.getString("scheme"),
+                    posting.getString("status"), posting.getLong("units"),
+                    cents("revenue_cents"), cents("fees_cents"), cents("cost_cents"),
+                    cents("profit_cents"), posting.optBoolean("finance_unavailable"))
+            }
             ClusterStock(cluster.getString("name"), scheme, amount("sales"),
-                amount("stock"), amount("in_transit"))
+                amount("stock"), amount("in_transit"), orders)
         }.sortedWith(compareByDescending<ClusterStock> { it.sales }
             .thenByDescending { it.stock }
             .thenByDescending { it.inTransit }

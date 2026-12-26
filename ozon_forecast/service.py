@@ -47,6 +47,7 @@ def combine_rows(
                 raise OzonApiError("SKU принадлежит нескольким товарам; расчёт остановлен")
             sku_to_id[sku] = product.product_id
     totals: dict[str, int] = {}
+    postings = {}
     clusters: dict[str, dict[tuple[str, str], list[int]]] = {}
     for sale in sales:
         if sale.sku not in sku_to_id:
@@ -58,6 +59,7 @@ def combine_rows(
             raise OzonApiError("Ozon вернул отрицательное количество заказов")
         totals[product_id] = totals.get(product_id, 0) + sale.ordered_units
         cluster_key = ("FBO", sale.cluster or "Кластер не определён")
+        postings.setdefault((product_id, cluster_key), []).extend(sale.postings)
         clusters.setdefault(product_id, {}).setdefault(cluster_key, [0, 0, 0])[0] += sale.ordered_units
     for item in warehouse_inventory or []:
         if item.scheme != "FBO":
@@ -87,6 +89,8 @@ def combine_rows(
                 to_supply=units_to_supply(sold, days, stock, transit, sales_days),
                 clusters=[
                     ClusterRow(name=name, scheme=scheme, sales=values[0],
+                               postings=sorted(postings.get((product.product_id, (scheme, name)), []),
+                                               key=lambda p: p["placed"], reverse=True),
                                stock=values[1], in_transit=values[2])
                     for (scheme, name), values in sorted(
                         clusters.get(product.product_id, {}).items(),
@@ -188,29 +192,72 @@ class ForecastService:
         except (OSError, ValueError):
             pass
 
-    def _fresh(self, today: date, sales_days: int) -> bool:
+    async def _posting_finances(self, rows: list[ForecastRow]) -> None:
+        from .order_income import recent_order_accruals
+        from .profitability import ProfitabilityService
+
+        postings = [(row.product_id, p) for row in rows for group in row.clusters for p in group.postings]
+        if not postings:
+            return
+        lines = {}
+        for _, p in postings:
+            lines.setdefault(p.number, {})[p.sku] = p.units
+        try:
+            async with asyncio.timeout(30):
+                finance = ProfitabilityService(self.settings, self.client)
+                costs = finance.store.all()
+                entries = await recent_order_accruals(
+                    finance, lines, [{"posting_number": number} for number in lines]
+                )
+        except (TimeoutError, OzonApiError, ValueError, KeyError, TypeError, OSError):
+            logger.warning("Posting finances unavailable")
+            for _, p in postings:
+                p.finance_unavailable = True
+            return
+        amounts = {}
+        for entry in entries:
+            key = (entry.posting, entry.sku)
+            totals = amounts.setdefault(key, [0, 0, 0])
+            totals[0] += entry.revenue_cents
+            totals[1] += entry.fees_cents
+            totals[2] += entry.redeemed - entry.returned
+        for product_id, p in postings:
+            values = amounts.get((p.number, p.sku))
+            if values is None:
+                continue
+            revenue, fees, units = values
+            p.revenue_cents = revenue
+            p.fees_cents = fees
+            if product_id in costs and 0 <= units <= p.units:
+                p.cost_cents = costs[product_id] * units
+                p.profit_cents = revenue - fees - p.cost_cents
+
+    def _fresh(self, date_to: date, sales_days: int) -> bool:
         return (
             self._snapshot is not None
-            and self._snapshot.date_to == today
-            and self._snapshot.date_from == today - timedelta(days=sales_days - 1)
+            and self._snapshot.date_to == date_to
+            and self._snapshot.date_from == date_to - timedelta(days=sales_days - 1)
             and self._loaded_at > 0
             and time.monotonic() - self._loaded_at < self.settings.cache_seconds
         )
 
-    async def report(self, days: int, sales_days: int = 30) -> ForecastReport:
+    async def report(self, days: int, sales_days: int = 30, sales_end: date | None = None) -> ForecastReport:
         if not 1 <= days <= 365 or not 1 <= sales_days <= 365:
             raise ValueError("Периоды от 1 до 365 дней")
         today = datetime.now(ZoneInfo(self.settings.timezone)).date()
-        if not self._fresh(today, sales_days):
+        date_to = sales_end or today
+        if not today - timedelta(days=365 - sales_days) <= date_to <= today:
+            raise ValueError("Период продаж должен входить в последние 365 дней")
+        if not self._fresh(date_to, sales_days):
             async with self._lock:
-                if not self._fresh(today, sales_days) and time.monotonic() >= self._retry_at:
+                if not self._fresh(date_to, sales_days) and time.monotonic() >= self._retry_at:
                     try:
-                        date_from = today - timedelta(days=sales_days - 1)
+                        date_from = date_to - timedelta(days=sales_days - 1)
                         async with asyncio.timeout(180):
                             products = await self.client.get_catalog()
                             transit_by_destination = {}
                             sales, inventory = await asyncio.gather(
-                                self.client.get_sales(date_from, today),
+                                self.client.get_sales(date_from, date_to),
                                 self.client.get_inventory(products, transit_by_destination=transit_by_destination),
                             )
                             warehouse_inventory = await self.client.get_warehouse_inventory(
@@ -218,11 +265,12 @@ class ForecastService:
                             )
                         rows = combine_rows(products, sales, inventory, days, sales_days,
                                             warehouse_inventory)
+                        await self._posting_finances(rows)
                         self._snapshot = Snapshot(
                             rows,
                             datetime.now(ZoneInfo(self.settings.timezone)),
                             date_from,
-                            today,
+                            date_to,
                         )
                         self._loaded_at = time.monotonic()
                         self._last_error = None
@@ -264,7 +312,7 @@ class ForecastService:
             sales_date_to=snapshot.date_to,
             timezone=self.settings.timezone,
             fetched_at=snapshot.fetched_at,
-            stale=not self._fresh(today, sales_days),
+            stale=not self._fresh(date_to, sales_days),
             warning=self._last_error,
             rows=rows,
         )

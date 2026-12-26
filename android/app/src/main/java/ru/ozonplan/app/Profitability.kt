@@ -250,34 +250,8 @@ internal fun ProfitabilityScreen(server: String, onBack: () -> Unit, model: Prof
     var recentLoading by remember(server, recentId) { mutableStateOf(false) }
     var recentJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     if (showCalendar) {
-        val today = LocalDate.now(java.time.ZoneId.of("Europe/Moscow"))
-        val earliest = today.minusDays(364)
-        val dayMillis = 86_400_000L
-        val selected = rememberDateRangePickerState(
-            initialSelectedStartDateMillis = state.from.takeIf { state.valid }?.let { LocalDate.parse(it).toEpochDay() * dayMillis },
-            initialSelectedEndDateMillis = state.to.takeIf { state.valid }?.let { LocalDate.parse(it).toEpochDay() * dayMillis },
-            yearRange = earliest.year..today.year,
-            selectableDates = object : SelectableDates {
-                override fun isSelectableDate(utcTimeMillis: Long): Boolean =
-                    LocalDate.ofEpochDay(Math.floorDiv(utcTimeMillis, dayMillis)) in earliest..today
-            }
-        )
-        DatePickerDialog(
-            onDismissRequest = { showCalendar = false },
-            confirmButton = {
-                TextButton(enabled = selected.selectedStartDateMillis != null && selected.selectedEndDateMillis != null,
-                    onClick = {
-                        val start = LocalDate.ofEpochDay(Math.floorDiv(requireNotNull(selected.selectedStartDateMillis), dayMillis))
-                        val end = LocalDate.ofEpochDay(Math.floorDiv(requireNotNull(selected.selectedEndDateMillis), dayMillis))
-                        model.dates(start.toString(), end.toString())
-                        showCalendar = false
-                    }) { Text("Применить") }
-            },
-            dismissButton = { TextButton(onClick = { showCalendar = false }) { Text("Отмена") } }
-        ) {
-            DateRangePicker(state = selected, title = { Text("Период продаж", Modifier.padding(16.dp)) },
-                showModeToggle = false, modifier = Modifier.height(420.dp))
-        }
+        SalesCalendar(state.from.takeIf { state.valid }, state.to.takeIf { state.valid },
+            dismiss = { showCalendar = false }) { start, end -> model.dates(start.toString(), end.toString()) }
     }
     val reportUiState = rememberSaveableStateHolder()
     var orderDetail by rememberSaveable(server) { mutableStateOf<String?>(null) }
@@ -708,5 +682,39 @@ private fun ShipmentButton(order: JSONObject, timezone: String, onClick: () -> U
             Text("$label${orderDate(date, timezone)} · ${order.getString("scheme")} · ${groupThousands(order.getLong("quantity").toString())} шт.",
                 style = MaterialTheme.typography.bodySmall)
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SalesCalendar(from: String?, to: String?, dismiss: () -> Unit,
+    applyRange: (LocalDate, LocalDate) -> Unit) {
+    val today = LocalDate.now(java.time.ZoneId.of("Europe/Moscow"))
+    val earliest = today.minusDays(364)
+    val dayMillis = 86_400_000L
+    val selected = rememberDateRangePickerState(
+        initialSelectedStartDateMillis = from?.let { LocalDate.parse(it).toEpochDay() * dayMillis },
+        initialSelectedEndDateMillis = to?.let { LocalDate.parse(it).toEpochDay() * dayMillis },
+        yearRange = earliest.year..today.year,
+        selectableDates = object : SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+                LocalDate.ofEpochDay(Math.floorDiv(utcTimeMillis, dayMillis)) in earliest..today
+        }
+    )
+    DatePickerDialog(
+        onDismissRequest = { dismiss() },
+        confirmButton = {
+            TextButton(enabled = selected.selectedStartDateMillis != null && selected.selectedEndDateMillis != null,
+                onClick = {
+                    val start = LocalDate.ofEpochDay(Math.floorDiv(requireNotNull(selected.selectedStartDateMillis), dayMillis))
+                    val end = LocalDate.ofEpochDay(Math.floorDiv(requireNotNull(selected.selectedEndDateMillis), dayMillis))
+                    applyRange(start, end)
+                    dismiss()
+                }) { Text("Применить") }
+        },
+        dismissButton = { TextButton(onClick = { dismiss() }) { Text("Отмена") } }
+    ) {
+        DateRangePicker(state = selected, title = { Text("Период продаж", Modifier.padding(16.dp)) },
+            showModeToggle = false, modifier = Modifier.height(420.dp))
     }
 }

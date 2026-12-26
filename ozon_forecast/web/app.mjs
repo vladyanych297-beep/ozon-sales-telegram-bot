@@ -30,6 +30,33 @@ function reportMeta(kind) {
   return `<div class="report-meta"><strong>${kind === 'forecast' ? 'Продажи' : 'Отчёт'}: ${dateLabel(from)} — ${dateLabel(to)}</strong>${kind === 'forecast' ? ` · прогноз ${quantity(r.period_days)} дн.` : ''}<br>Данные получены ${escape(timestamp(r.fetched_at, r.timezone))} · ${escape(r.timezone)}${stale ? '<div class="notice warning">Сохранённый отчёт. Свежесть данных не подтверждена — нажмите «Обновить» при наличии сети.</div>' : ''}${r.warning ? `<div class="notice warning">${escape(r.warning)}</div>` : ''}${r.cost_saved_at ? `<br>Себестоимость сохранена ${escape(timestamp(r.cost_saved_at, r.timezone))}.` : ''}</div>`;
 }
 function empty(title, text) { return `<div class="empty"><strong>${escape(title)}</strong>${escape(text)}</div>`; }
+function postingFinance(p) {
+  const header = `<div class="shipment-label">Отправление ${escape(p.number)}<br>${escape(p.scheme)} · ${escape(p.status)} · ${quantity(p.units)} шт.</div>`;
+  if (p.revenue_cents == null) {
+    return header + (p.finance_unavailable ? 'Финансы временно недоступны' : 'Пока нет начислений');
+  }
+  const color = p.profit_cents > 0 ? 'positive' : p.profit_cents < 0 ? 'negative' : '';
+  return header + [
+    ['Выручка', p.revenue_cents], ['Удержания Ozon', p.fees_cents],
+    ['Себестоимость', p.cost_cents], ['Прибыль', p.profit_cents, color]
+  ].map(([label,amount,tone]) => `<div class="breakdown-row"><span>${label}</span>
+    <strong class="${tone || ''}">${money(amount)}</strong></div>`).join('');
+}
+function salesOrders(postings, timezone) {
+  if (!postings.length) return '<p class="hint">Обновите план для просмотра заказов</p>';
+  const orders = new Map();
+  for (const p of postings) {
+    if (!orders.has(p.order)) orders.set(p.order, []);
+    orders.get(p.order).push(p);
+  }
+  return [...orders].map(([number, items]) => {
+    const date = items[0].placed ? timestamp(items[0].placed, timezone) : '';
+    const units = items.reduce((sum,p) => sum + p.units, 0);
+    return `<details class="sales-order"><summary><span>№ ${escape(number)}
+      <small>${escape(date)}</small></span><strong>${quantity(units)} шт.</strong></summary>
+      ${items.map(postingFinance).join('')}</details>`;
+  }).join('');
+}
 function renderAnalytics() {
   const panel = $('analytics-panel');
   const report = states.forecast.report;
@@ -40,19 +67,20 @@ function renderAnalytics() {
   const groups = new Map();
   let total = 0;
   for (const row of report.rows) {
-    for (const {name, sales} of row.clusters ?? []) {
+    for (const {name, sales, postings = []} of row.clusters ?? []) {
       if (!sales) continue;
       if (!groups.has(name)) groups.set(name, {name, units:0, products:[]});
       const group = groups.get(name);
-      group.products.push({row, sales});
+      group.products.push({row, sales, postings});
       group.units += sales;
       total += sales;
     }
   }
   const cards = [...groups.values()].sort((a,b) => b.units - a.units).map(group => {
     const share = (100 * group.units / total).toLocaleString('ru', {maximumFractionDigits:1});
-    const lines = group.products.sort((a,b) => b.sales - a.sales).map(({row,sales}) =>
-      `<p><strong>${quantity(sales)} шт.</strong> · ${escape(row.offer_id)} · ${escape(row.name)}</p>`);
+    const lines = group.products.sort((a,b) => b.sales - a.sales).map(({row,sales,postings}) =>
+      `<details class="sales-product"><summary class="sales-line"><span>${escape(row.name)}</span><strong>${quantity(sales)} шт.</strong></summary>
+        ${salesOrders(postings, report.timezone)}</details>`);
     return `<details class="product"><summary><div><h3>${escape(group.name)} ▾</h3>
       <progress style="width:100%" value="${group.units}" max="${total}"></progress></div>
       <div class="product-aside"><strong>${quantity(group.units)} шт.</strong><small>${share} %</small></div></summary>
@@ -286,6 +314,7 @@ function syncControls() {
     $(`${kind}-loading`).hidden = !states[kind].busy;
     $(`${kind}-panel`).setAttribute('aria-busy', String(states[kind].busy));
   }
+  $('sales-calendar').disabled = states.forecast.busy || savingCost;
   syncPeriod();
   document.querySelectorAll('[data-cost]').forEach(el => {el.disabled = savingCost || states.profit.busy;});
 }
@@ -328,7 +357,7 @@ function renderCalendar() {
   const earliest = daysRange(365, today).from;
   const grid = $('calendar-grid');
   $('calendar-month').textContent = new Intl.DateTimeFormat('ru-RU', {year:'numeric', month:'long', timeZone:'UTC'}).format(visibleMonth);
-  $('calendar-selection').textContent = choosingEnd ? `Начало ${rangeStart}. Выберите конец.` : `${rangeStart} — ${rangeEnd}`;
+  $('calendar-selection').textContent = choosingEnd ? `Начало ${dateLabel(rangeStart)}. Выберите конец.` : `${dateLabel(rangeStart)} — ${dateLabel(rangeEnd)}`;
   $('calendar-apply').disabled = choosingEnd || !validRange(rangeStart, rangeEnd, today) || rangeStart < earliest;
   $('month-prev').disabled = visibleMonth <= monthStart(utcDay(earliest));
   $('month-next').disabled = visibleMonth >= monthStart(utcDay(today));
@@ -347,7 +376,33 @@ function renderCalendar() {
     grid.append(button);
   }
 }
+let salesEnd = null;
+let forecastCalendar = false;
+function salesRange() {
+  const days = Number($('sales-days').value);
+  return Number.isInteger(days) && days >= 1 && days <= 365 ? daysRange(days, salesEnd || todayInZone()) : null;
+}
+function renderSalesPeriod() {
+  const range = salesRange();
+  $('sales-calendar').textContent = range
+    ? `Период · ${dateLabel(range.from)} — ${dateLabel(range.to)}` : 'Выбрать период продаж';
+}
+$('sales-days').addEventListener('input', () => {
+  salesEnd = null;
+  renderSalesPeriod();
+});
+$('sales-calendar').addEventListener('click', () => {
+  forecastCalendar = true;
+  const range = salesRange() || daysRange(1);
+  rangeStart = range.from;
+  rangeEnd = range.to;
+  choosingEnd = false;
+  visibleMonth = monthStart(utcDay(rangeEnd));
+  renderCalendar();
+  $('calendar-dialog').showModal();
+});
 $('calendar-open').addEventListener('click', () => {
+  forecastCalendar = false;
   rangeStart = $('date-from').value;
   rangeEnd = $('date-to').value;
   choosingEnd = false;
@@ -372,6 +427,13 @@ $('calendar-grid').addEventListener('click', event => {
 });
 $('calendar-cancel').addEventListener('click', () => $('calendar-dialog').close());
 $('calendar-apply').addEventListener('click', () => {
+  if (forecastCalendar) {
+    salesEnd = rangeEnd;
+    $('sales-days').value = (utcDay(rangeEnd) - utcDay(rangeStart)) / 86400000 + 1;
+    renderSalesPeriod();
+    $('calendar-dialog').close();
+    return;
+  }
   $('date-from').value = rangeStart;
   $('date-to').value = rangeEnd;
   syncPeriod();
@@ -466,7 +528,7 @@ $('forecast-form').addEventListener('submit', event => {
   event.preventDefault();
   const sales = Number($('sales-days').value), days = Number($('forecast-days').value);
   if (![sales,days].every(n => Number.isInteger(n) && n >= 1 && n <= 365)) { message('forecast-error','Укажите целое число дней от 1 до 365.'); return; }
-  refresh('forecast', `/api/v1/forecast?days=${days}&sales_days=${sales}`);
+  refresh('forecast', `/api/v1/forecast?days=${days}&sales_days=${sales}` + (salesEnd ? `&sales_end=${salesEnd}` : ''));
 });
 $('profit-form').addEventListener('submit', event => {
   event.preventDefault(); syncPeriod();
@@ -562,7 +624,7 @@ async function initialize() {
   }
   const initial = daysRange(30);
   if (!$('date-from').value) {$('date-from').value=initial.from; $('date-to').value=initial.to;}
-  syncControls(); renderForecast(); renderProfit(); networkState();
+  renderSalesPeriod(); syncControls(); renderForecast(); renderProfit(); networkState();
   // Installing/updating the shell never requests reports or contacts Ozon.
   if ('serviceWorker' in navigator && window.isSecureContext) {
     try {

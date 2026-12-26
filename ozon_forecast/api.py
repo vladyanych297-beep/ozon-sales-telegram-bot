@@ -96,8 +96,12 @@ def create_app(service: ForecastService | None = None) -> FastAPI:
         request: Request,
         days: int = Query(30, ge=1, le=365),
         sales_days: int = Query(30, ge=1, le=365),
+        sales_end: date | None = None,
     ):
-        return await request.app.state.service.report(days, sales_days)
+        try:
+            return await request.app.state.service.report(days, sales_days, sales_end)
+        except ValueError as exc:
+            raise HTTPException(422, "Проверьте период продаж") from exc
 
     @app.get("/api/v1/warehouse-stocks", response_model=WarehouseStockReport)
     async def warehouse_stocks(request: Request):

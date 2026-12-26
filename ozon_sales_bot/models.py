@@ -11,6 +11,7 @@ class SaleRow:
     ordered_units: int
     cluster: str | None = None
     scheme: str | None = None
+    postings: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

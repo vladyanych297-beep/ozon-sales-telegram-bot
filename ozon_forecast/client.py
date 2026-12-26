@@ -115,7 +115,11 @@ class ForecastOzonClient(OzonClient):
             self._get_returned_quantities(date_from, date_to),
         )
         totals: dict[tuple[str, str], tuple[str, int]] = {}
-        for postings in (fbo, fbs):
+        details = defaultdict(list)
+        statuses = {"delivered": "Доставлено", "delivering": "В пути",
+                    "awaiting_deliver": "Ожидает отгрузки", "awaiting_packaging": "На сборке",
+                    "driver_pickup": "Передано курьеру", "arbitration": "Спор"}
+        for scheme, postings in (("FBO", fbo), ("FBS", fbs)):
             for posting in postings:
                 if is_cancelled_posting(posting):
                     continue
@@ -137,9 +141,19 @@ class ForecastOzonClient(OzonClient):
                     # sales. Present both as one FBO demand figure; FBS stock is not
                     # relevant to replenishing Ozon fulfilment centres.
                     key = (sku, cluster)
+                    if posting_number:
+                        placed = posting.get("created_at") or posting.get("in_process_at")
+                        if placed:
+                            placed = datetime.fromisoformat(placed.replace("Z", "+00:00")).astimezone(
+                                self.report_timezone).isoformat()
+                        details[key].append(dict(
+                            number=posting_number, order=str(posting.get("order_number") or posting_number),
+                            placed=placed or "", scheme=scheme, sku=sku, units=quantity,
+                            status=statuses.get(posting.get("status"), "В обработке"),
+                        ))
                     previous_name, previous_quantity = totals.get(key, (name, 0))
                     totals[key] = (previous_name, previous_quantity + quantity)
-        return [SaleRow(sku, name, quantity, cluster, "FBO")
+        return [SaleRow(sku, name, quantity, cluster, "FBO", tuple(details[sku, cluster]))
                 for (sku, cluster), (name, quantity) in sorted(totals.items())]
 
     async def _get_returned_quantities(

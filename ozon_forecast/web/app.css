@@ -41,3 +41,23 @@
 .profit-key-metrics dd{font-weight:700}
 .profit-section{border-top:1px solid var(--line);padding-bottom:4px}
 .profit-section>summary{cursor:pointer;min-height:44px;padding:12px 0;font-weight:650}
+
+#analytics-panel progress { accent-color:var(--green); height:6px; margin-top:10px; }
+#analytics-panel .product-body { padding-bottom:6px; }
+.sales-line { display:flex; justify-content:space-between; gap:16px; padding:13px 0; border-top:1px solid var(--line); font-size:14px; line-height:1.45; }
+.sales-line span { overflow-wrap:anywhere; }
+.sales-line strong { white-space:nowrap; font-variant-numeric:tabular-nums; }
+
+.sales-product summary { cursor:pointer; list-style:none; }
+.sales-product summary::-webkit-details-marker { display:none; }
+.sales-product summary::after { content:'⌄'; color:var(--green); }
+.sales-product details[open]>summary::after,.sales-product[open]>summary::after { transform:rotate(180deg); }
+.sales-product summary span { flex:1; min-width:0; overflow-wrap:anywhere; }
+.sales-product[open]>.sales-line { color:var(--green); font-weight:600; }
+.sales-order { background:var(--bg); padding:0 12px; border-radius:12px; margin:0 0 9px; font-size:13px; }
+.sales-order[open] { padding-bottom:12px; }
+.sales-order summary { display:flex; align-items:center; gap:10px; padding:12px 0; font-weight:600; }
+.sales-order small { display:block; color:var(--muted); font-weight:400; margin-top:5px; }
+.shipment-label { border-top:1px solid var(--line); padding:10px 0; line-height:1.6; color:var(--green); }
+.sales-order .breakdown-row { font-size:13px; padding:3px 0; }
+.sales-order .breakdown-row>span { color:var(--muted); }
