@@ -61,3 +61,15 @@
 .shipment-label { border-top:1px solid var(--line); padding:10px 0; line-height:1.6; color:var(--green); }
 .sales-order .breakdown-row { font-size:13px; padding:3px 0; }
 .sales-order .breakdown-row>span { color:var(--muted); }
+
+select[data-expense] {
+  display:block;
+  width:100%;
+  padding:12px;
+  font-size:16px;
+  margin:6px 0 14px;
+  color:var(--ink);
+  background:var(--paper);
+  border:1px solid var(--line);
+  border-radius:10px;
+}

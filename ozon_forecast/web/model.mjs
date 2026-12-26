@@ -57,7 +57,8 @@ export function minimumPrice(cost, target, basis) {
   return numerator>0n ? (numerator+denominator-1n)/denominator : null;
 }
 export function rowProfit(row) {
-  return row.cost_cents == null ? null : BigInt(row.revenue_cents) - BigInt(row.fees_cents) - BigInt(row.cost_cents) * BigInt(row.redeemed - row.returned);
+  return row.cost_cents == null ? null : BigInt(row.revenue_cents) - BigInt(row.fees_cents) - BigInt(row.cost_cents) * BigInt(row.redeemed - row.returned)
+    - BigInt(row.supply_sold_cents ?? 0) - BigInt(row.other_cents ?? 0);
 }
 export function margin(row) {
   const profit = rowProfit(row);
@@ -67,10 +68,12 @@ export function margin(row) {
   return `${scaled < 0n ? '−' : ''}${quantity(rounded / 100n)},${String(rounded % 100n).padStart(2, '0')} %`;
 }
 export function profitSummary(report) {
+  const allocated = report.rows.reduce((sum,row) => row.cost_cents == null ? sum :
+    sum + BigInt(row.supply_sold_cents ?? 0) + BigInt(row.other_cents ?? 0), 0n);
   const goods = report.rows.reduce((sum, row) => sum + (rowProfit(row) ?? 0n), 0n);
   const complete = report.expenses_complete === true && cents(report.unbound_expenses_cents) && Array.isArray(report.unbound_expenses);
   return {goods, complete, expenses: complete ? BigInt(report.unbound_expenses_cents) : null,
-    total: complete ? goods - BigInt(report.unbound_expenses_cents) : null,
+    total: complete ? goods + allocated - BigInt(report.unbound_expenses_cents) : null,
     missing: report.rows.filter(row => row.cost_cents == null).length};
 }
 export function todayInZone(timezone = 'Europe/Moscow', now = new Date()) {

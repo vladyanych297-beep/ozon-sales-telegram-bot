@@ -21,7 +21,7 @@ from .models import ForecastReport, WarehouseStockReport
 from .service import ForecastService
 from .settings import ServerSettings
 from .version import APP_VERSION, VERSION_CODE
-from .profitability import ProfitabilityService, CostInput
+from .profitability import ProfitabilityService, CostInput, ExpenseLink
 from .prices import router as prices_router
 
 
@@ -175,6 +175,25 @@ def create_app(service: ForecastService | None = None) -> FastAPI:
             raise HTTPException(404, "Загрузка не найдена. Повторите обновление.")
         return {k: v for k, v in job.items() if k in ("status", "report", "error")} | {
             "progress": getattr(profitability_service(request), "progress", "Получаем заказы и начисления…")}
+
+    @app.post("/api/v1/profitability/expense")
+    async def assign_expense(request: Request, value: ExpenseLink):
+        from .order_income import BASIS
+        source = profitability_service(request)
+        key = f"{BASIS}:{value.date_from}/{value.date_to}"
+        async with source.lock:
+            data = source.cached(key)
+            if not data or not any(item["accrual_id"] == value.accrual_id for item in data.get("manual_expenses", [])):
+                raise HTTPException(409, "Обновите отчёт для привязки расхода")
+            if value.product_id and not any(r["product_id"] == value.product_id for r in data["rows"]):
+                raise HTTPException(422, "Товар отсутствует в отчёте")
+            with source.store.connect() as db:
+                if value.product_id:
+                    db.execute("INSERT OR REPLACE INTO expense_links VALUES (?,?)",
+                               (value.accrual_id, value.product_id))
+                else:
+                    db.execute("DELETE FROM expense_links WHERE accrual_id=?", (value.accrual_id,))
+        return await source.report(value.date_from, value.date_to, False)
 
     @app.post("/api/v1/profitability/cost")
     async def save_cost(request: Request, value: CostInput):

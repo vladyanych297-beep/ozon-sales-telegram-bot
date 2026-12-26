@@ -96,6 +96,8 @@ async def list_prices(request: Request):
             pid = row["product_id"]
             previous = report_rows.get(pid, {})
             row.update(name=products.get(pid, row["offer_id"]), cost_cents=costs.get(pid),
+                       supply_units=previous.get("supply_units", 0),
+                       supply_cents=previous.get("supply_cents", 0),
                        minimum_price_bases=previous.get("minimum_price_bases", []))
             rows.append(row)
         cursor = page.get("cursor")

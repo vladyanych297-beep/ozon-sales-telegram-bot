@@ -173,6 +173,10 @@ internal fun PricesScreen(server: String, profitabilityReport: String?, back: ()
         fun calculated(bases: org.json.JSONArray?): List<Pair<String, Long>> =
             (0 until (bases?.length() ?: 0)).mapNotNull { index ->
                 val basis = requireNotNull(bases).getJSONObject(index)
+                if (source.has("supply_units") && basis.optString("scheme") == "FBO") {
+                    basis.put("overhead_units", source.optLong("supply_units").coerceAtLeast(1L))
+                    basis.put("overhead_cents", source.optLong("supply_cents"))
+                }
                 minimumPriceRubles(cost, target, basis)?.let { basis.getString("scheme") to it }
             }
         val historical = calculated(historicalBases(id))

@@ -75,12 +75,14 @@ internal data class ProfitRow(val id: String, val offer: String, val name: Strin
     val ordered: Long, val redeemed: Long, val returned: Long,
     val revenue: Long, val fees: Long, val cost: Long?,
     val buyerPaid: Long? = null, val points: Long? = null, val subsidy: Long? = null,
-    val averageFee: Long? = null) {
-    val profit: Long? get() = cost?.let { revenue - fees - it * (redeemed - returned) }
+    val averageFee: Long? = null,
+    val supply: Long = 0, val supplied: Long = 0, val perUnit: Long = 0,
+    val soldSupply: Long = 0, val other: Long = 0) {
+    val profit: Long? get() = cost?.let { revenue - fees - soldSupply - other - it * (redeemed - returned) }
     val margin: String? get() = profit?.takeIf { revenue > 0 }?.let {
         BigDecimal.valueOf(it).multiply(BigDecimal(100)).divide(BigDecimal.valueOf(revenue), 2, RoundingMode.HALF_UP).toPlainString() + " %"
     }
-    val costThreshold: Long? get() = cost?.let { unitCost -> averageFee?.let { it + unitCost } }
+    val costThreshold: Long? get() = cost?.let { unitCost -> averageFee?.let { it + unitCost + perUnit } }
 }
 
 internal fun parseProfitRows(json: JSONObject): List<ProfitRow> {
@@ -95,7 +97,9 @@ internal fun parseProfitRows(json: JSONObject): List<ProfitRow> {
             if (r.has("discount_points_cents")) r.getLong("discount_points_cents") else null,
             if (r.has("ozon_subsidy_cents")) r.getLong("ozon_subsidy_cents") else null,
             if (json.optString("average_fee_basis") == "completed_units" && !r.isNull("average_fee_cents"))
-                r.getLong("average_fee_cents") else null)
+                r.getLong("average_fee_cents") else null,
+            r.optLong("supply_cents"), r.optLong("supply_units"), r.optLong("supply_unit_cents"),
+            r.optLong("supply_sold_cents"), r.optLong("other_cents"))
     }
 }
 
@@ -181,6 +185,28 @@ internal class ProfitabilityViewModel(app: Application) : AndroidViewModel(app) 
         JSONObject(serverRequest(mutable.value.server,
             "/api/v1/profitability/recent-orders?product_id=$id&before=$before&limit=$limit"))
     }
+    fun assignExpense(accrual: String, product: String) {
+        val before = mutable.value
+        if (before.saving || before.loading || before.report == null) return
+        mutable.value = before.copy(saving = true, error = null)
+        viewModelScope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    val previous = JSONObject(before.report)
+                    val body = JSONObject().put("date_from", previous.getString("date_from"))
+                        .put("date_to", previous.getString("date_to"))
+                        .put("accrual_id", accrual).put("product_id", product)
+                    serverRequest(before.server, "/api/v1/profitability/expense", body = body).also {
+                        parseProfitRows(JSONObject(it))
+                        persist(before.server, it)
+                    }
+                }
+                if (mutable.value.server == before.server) mutable.value = mutable.value.copy(report = raw)
+            } catch (e: Exception) {
+                mutable.value = mutable.value.copy(error = "Проверьте привязку расхода после обновления отчёта")
+            } finally { mutable.value = mutable.value.copy(saving = false) }
+        }
+    }
     fun saveCost(id: String, cents: Long, onSaved: () -> Unit) {
         val before = mutable.value
         if (before.saving || before.loading) return
@@ -236,6 +262,7 @@ internal fun ProfitabilityScreen(server: String, onBack: () -> Unit, model: Prof
     val targetValues = runCatching { JSONObject(individualTargets) }.getOrElse { JSONObject() }
     val report = state.report?.let { JSONObject(it) }
     val rows = report?.let(::parseProfitRows).orEmpty()
+    val allocated = rows.filter { it.cost != null }.sumOf { it.soldSupply + it.other }
     var collapsedGroups by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var showReportOptions by rememberSaveable { mutableStateOf(false) }
     var showCalendar by rememberSaveable { mutableStateOf(false) }
@@ -340,6 +367,7 @@ internal fun ProfitabilityScreen(server: String, onBack: () -> Unit, model: Prof
                             val average = if (figures.optString("average_fee_basis") == "completed_units" && !figures.isNull("average_fee_cents"))
                                 currency(figures.getLong("average_fee_cents")) else "—"
                             Text("Средние удержания на завершённую единицу: $average")
+                            if (figures.has("supply_sold_cents")) Text("Поставка: ${currency(figures.getLong("supply_sold_cents"))}")
                             if (figures.isNull("profit_cents")) Text("Задайте себестоимость для расчёта прибыли")
                             else {
                                 Text("Прибыль: ${currency(figures.getLong("profit_cents"))}", fontWeight = FontWeight.SemiBold)
@@ -462,7 +490,7 @@ internal fun ProfitabilityScreen(server: String, onBack: () -> Unit, model: Prof
                                 contentColor = Color.White)) {
                             Column(Modifier.padding(16.dp)) {
                                 Text("Заработано за период", style = MaterialTheme.typography.titleMedium)
-                                Text(if (expensesComplete) currency(totalProfit(rows, report.getLong("unbound_expenses_cents"))) else "Не рассчитано",
+                                Text(if (expensesComplete) currency(totalProfit(rows, report.getLong("unbound_expenses_cents") - allocated)) else "Не рассчитано",
                                     style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                             }
                         }
@@ -470,13 +498,39 @@ internal fun ProfitabilityScreen(server: String, onBack: () -> Unit, model: Prof
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 if (report.optBoolean("expenses_complete")) {
                                     Text("Прибыль товаров: ${currency(totalProfit(rows))}")
+                                    Text("Уже учтено в карточках: ${currency(allocated)}")
+                                    Text("Корректировка до фактических расходов: ${currency(allocated - report.getLong("unbound_expenses_cents"))}")
                                     Text("Общие расходы Ozon за период: ${currency(-report.getLong("unbound_expenses_cents"))}", fontWeight = FontWeight.SemiBold)
                                     val expenses = report.getJSONArray("unbound_expenses")
                                     for (index in 0 until expenses.length()) {
                                         val expense = expenses.getJSONObject(index)
                                         Text("${expense.getString("name")}: ${currency(expense.getLong("amount_cents"))}", style = MaterialTheme.typography.bodySmall)
                                     }
-                                    Text("Общие расходы вычтены полностью, включая товары без себестоимости. Период расходов — по дате начисления; возвраты расходов уменьшают сумму.", style = MaterialTheme.typography.bodySmall)
+                                    report.optJSONArray("manual_expenses")?.let { pending ->
+                                        var expandedExpenses by rememberSaveable { mutableStateOf(false) }
+                                        if (pending.length() > 0) TextButton(onClick = { expandedExpenses = !expandedExpenses }) {
+                                            Text("Привязка расходов · ${pending.length()} " + if (expandedExpenses) "▴" else "▾")
+                                        }
+                                        if (expandedExpenses) for (i in 0 until pending.length()) {
+                                            val item = pending.getJSONObject(i)
+                                            val id = item.getString("accrual_id")
+                                            var choose by remember(id) { mutableStateOf(false) }
+                                            Text("${item.getString("day")} · ${item.getString("name")} · ${currency(item.getLong("amount_cents"))}")
+                                            Box {
+                                                OutlinedButton(onClick = { choose = true }, enabled = !state.loading && !state.saving) {
+                                                    Text(rows.find { it.id == item.optString("product_id") }?.name ?: "Выбрать товар")
+                                                }
+                                                DropdownMenu(expanded = choose, onDismissRequest = { choose = false }) {
+                                                    DropdownMenuItem(text = { Text("Оставить общим") },
+                                                        onClick = { choose = false; model.assignExpense(id, "") })
+                                                    rows.forEach { product ->
+                                                        DropdownMenuItem(text = { Text(product.name) },
+                                                            onClick = { choose = false; model.assignExpense(id, product.id) })
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 } else {
                                     Text("Общие расходы ещё не загружены и не вычтены. Нажмите «Обновить».", color = MaterialTheme.colorScheme.error)
                                 }
@@ -557,6 +611,13 @@ internal fun ProfitabilityScreen(server: String, onBack: () -> Unit, model: Prof
 
                                         row.subsidy?.let { Text("Доплаты Ozon с возвратами: ${currency(it)}") }
                                         Text("Удержания Ozon: ${currency(row.fees)}")
+                                        if (row.supplied > 0) {
+                                            Text("Поставка · ${row.supplied} шт. · ${currency(row.supply)}")
+                                            Text("Поставка / шт. · ${currency(row.perUnit)}")
+                                            Text("На выкупленные FBO · ${currency(row.soldSupply)}")
+                                            row.cost?.let { Text("Себестоимость с поставкой · ${currency(it + row.perUnit)}") }
+                                        } else Text("Нет данных о поставках за период", style = MaterialTheme.typography.bodySmall)
+                                        if (row.other != 0L) Text("Прочие расходы · ${currency(row.other)}")
                                         Text("Выручка магазина: ${currency(row.revenue - row.fees)}")
                                         Text("Средние удержания на завершённую единицу: ${row.averageFee?.let(::currency) ?: "—"}")
                                     }

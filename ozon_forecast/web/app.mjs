@@ -118,6 +118,36 @@ function renderForecastList() {
     }).join('')}${!clusters.length ? '<p class="hint">В отчёте нет данных по кластерам для этого товара.</p>' : !metrics.size ? '<p class="hint">Показатели скрыты. Выберите их в настройках над списком.</p>' : ''}<p class="hint">Запас = текущий остаток ÷ средние продажи за день. «—» означает, что продаж не было.</p></div></details>`;
   }).join('') || empty('Товаров не найдено', 'Измените поиск или отключите фильтр «Только к поставке».');
 }
+function expenseLinks(report) {
+  if (!report.manual_expenses?.length) return '';
+  return `<details class="metric-settings"><summary>Привязка расходов · ${report.manual_expenses.length}</summary>
+    ${report.manual_expenses.map(item => `<label>${dateLabel(item.day)} · ${escape(item.name)} · ${money(item.amount_cents)}
+      <select data-expense="${escape(item.accrual_id)}">
+        <option value="">Оставить общим</option>
+        ${report.rows.map(row => `<option value="${row.product_id}" ${row.product_id === item.product_id ? 'selected' : ''}>${escape(row.name)}</option>`).join('')}
+      </select></label>`).join('')}</details>`;
+}
+$('profit-report').addEventListener('change', async event => {
+  const select = event.target;
+  if (!select.dataset.expense || savingCost || states.profit.busy) return;
+  const {date_from, date_to} = states.profit.report;
+  savingCost = true;
+  syncControls();
+  try {
+    const body = {date_from, date_to, accrual_id:select.dataset.expense, product_id:select.value};
+    const report = await request('/api/v1/profitability/expense', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
+    });
+    states.profit.report = validateReport('profit', report);
+    try { await writeReport('profit',report); } catch { storageWarning(); }
+  } catch (error) {
+    message('profit-error', error.message);
+  } finally {
+    savingCost = false;
+    renderProfit();
+    syncControls();
+  }
+});
 function renderProfit() {
   const {report:r} = states.profit;
   $('profit-tools').hidden = !r;
@@ -126,7 +156,7 @@ function renderProfit() {
     return;
   }
   const total = profitSummary(r);
-  $('profit-report').innerHTML = `${reportMeta('profit')}${r.minimum_price_warning ? `<p class="notice warning">${escape(r.minimum_price_warning)}</p>` : ''}${r.accounting_basis !== 'order_cash_v2' ? '<div class="notice warning">Сохранён отчёт с другим принципом расчёта. Нажмите «Обновить».</div>' : ''}<section class="report-hero" aria-label="Заработано за период"><p>Заработано за период</p><strong>${total.complete ? money(total.total) : 'Не рассчитано'}</strong></section><section class="profit-overview"><div class="profit-breakdown"><div class="breakdown-row"><span>Прибыль товаров</span><strong>${money(total.goods)}</strong></div><div class="breakdown-row"><span>Общие расходы Ozon</span><strong>${money(total.expenses == null ? null : -total.expenses)}</strong></div></div>${total.complete ? `<details class="expense-detail"><summary>Расходы по видам · ${quantity(r.unbound_expenses.length)}</summary>${r.unbound_expenses.map(e => `<div class="breakdown-row"><span>${escape(e.name)}</span><strong>${money(e.amount_cents)}</strong></div>`).join('') || '<p>Общих расходов за период нет.</p>'}</details><p class="hint">Общие расходы вычтены полностью по дате начисления за период. Возвраты расходов уменьшают сумму.</p>` : '<div class="notice warning">Неполный отчёт: общие расходы не загружены. Нажмите «Обновить» — итог пока не рассчитан.</div>'}<p class="hint">Себестоимость задана: ${quantity(r.rows.length-total.missing)} из ${quantity(r.rows.length)}. Без себестоимости: ${quantity(total.missing)}. Прибыль этих товаров не включена. Поиск не влияет на итог.</p><p class="hint">Налоги и внешние расходы не включены.</p></section><details class="metric-settings"><summary>Как считаются показатели</summary><p class="hint">В карточках удержания только с точной связью с заказом и SKU. Исключено из карточек строк начислений: ${quantity(r.excluded_accruals)}. Общие расходы учитываются отдельно, без повторного вычитания начислений заказа.</p><p class="hint">Выкуп и возврат определяются по начислению и возврату комиссии за продажу. У свежих заказов начисления ещё могут отсутствовать. Заказы отбираются по дате создания; начисления по ним учитываются до дня загрузки, включая операции после конца выбранного периода. Средние удержания считаются по выкупленным и отменённым единицам. Порог стоимости = средние удержания + себестоимость.</p></details>`;
+  $('profit-report').innerHTML = `${reportMeta('profit')}${r.minimum_price_warning ? `<p class="notice warning">${escape(r.minimum_price_warning)}</p>` : ''}${r.accounting_basis !== 'order_cash_v2' ? '<div class="notice warning">Сохранён отчёт с другим принципом расчёта. Нажмите «Обновить».</div>' : ''}<section class="report-hero" aria-label="Заработано за период"><p>Заработано за период</p><strong>${total.complete ? money(total.total) : 'Не рассчитано'}</strong></section><section class="profit-overview"><div class="profit-breakdown"><div class="breakdown-row"><span>Прибыль товаров</span><strong>${money(total.goods)}</strong></div>${total.complete ? `<div class="breakdown-row"><span>Уже учтено в товарах</span><strong>${money(total.total - total.goods + total.expenses)}</strong></div><div class="breakdown-row"><span>Корректировка до фактических расходов</span><strong>${money(total.total - total.goods)}</strong></div>` : ''}<div class="breakdown-row"><span>Общие расходы Ozon</span><strong>${money(total.expenses == null ? null : -total.expenses)}</strong></div></div>${total.complete ? `<details class="expense-detail"><summary>Расходы по видам · ${quantity(r.unbound_expenses.length)}</summary>${r.unbound_expenses.map(e => `<div class="breakdown-row"><span>${escape(e.name)}</span><strong>${money(e.amount_cents)}</strong></div>`).join('') || '<p>Общих расходов за период нет.</p>'}</details><p class="hint">Общие расходы вычтены полностью по дате начисления за период. Возвраты расходов уменьшают сумму.</p>` : '<div class="notice warning">Неполный отчёт: общие расходы не загружены. Нажмите «Обновить» — итог пока не рассчитан.</div>'}<p class="hint">Себестоимость задана: ${quantity(r.rows.length-total.missing)} из ${quantity(r.rows.length)}. Без себестоимости: ${quantity(total.missing)}. Прибыль этих товаров не включена. Поиск не влияет на итог.</p><p class="hint">Налоги и внешние расходы не включены.</p></section>${expenseLinks(r)}<details class="metric-settings"><summary>Как считаются показатели</summary><p class="hint">В карточках удержания только с точной связью с заказом и SKU. Исключено из карточек строк начислений: ${quantity(r.excluded_accruals)}. Общие расходы учитываются отдельно, без повторного вычитания начислений заказа.</p><p class="hint">Выкуп и возврат определяются по начислению и возврату комиссии за продажу. У свежих заказов начисления ещё могут отсутствовать. Заказы отбираются по дате создания; начисления по ним учитываются до дня загрузки, включая операции после конца выбранного периода. Средние удержания считаются по выкупленным и отменённым единицам. Порог стоимости = средние удержания + себестоимость + поставка на единицу. Транспорт распределяется по объёму, обработка по количеству. В прибыли товара учитывается поставка выкупленных единиц FBO за вычетом возвратов.</p></details>`;
   renderProfitList();
 }
 let globalTarget = 20000;
@@ -266,7 +296,7 @@ function renderProfitList() {
     const profit = rowProfit(row);
     const profitLabel = profit == null ? '—' : (profit > 0n ? '+' : '') + money(profit);
     const profitColor = profit == null ? '' : profit < 0n ? 'negative' : 'positive';
-    const threshold = row.cost_cents == null || average == null ? null : BigInt(row.cost_cents) + BigInt(average);
+    const threshold = row.cost_cents == null || average == null ? null : BigInt(row.cost_cents) + BigInt(average) + BigInt(row.supply_unit_cents ?? 0);
     const target = effectiveTarget(globalTarget, targetOverrides, row.product_id);
     const minimums = row.minimum_price_excluded ? [] : (row.minimum_price_bases ?? []).flatMap(basis => {
       const price = minimumPrice(row.cost_cents, target, basis);
@@ -280,7 +310,9 @@ function renderProfitList() {
       <div class="product-body">
         <dl class="metrics profit-key-metrics">${valueMetric('Прибыль', profitLabel)}${valueMetric('Маржа', margin(row))}
           <div><dt>Мин. цена</dt><dd>${minimums.join('<br>') || '—'}</dd></div></dl>
-        ${section('finance', 'Продажи и удержания', `<dl class="metrics">${valueMetric('Заказано', quantity(row.ordered))}${valueMetric('Выкуплено', quantity(row.redeemed))}${valueMetric('Возвращено', quantity(row.returned))}${valueMetric('Выручка Ozon с учётом возвратов', money(row.revenue_cents))}${valueMetric('Оплата покупателей', money(row.buyer_paid_cents))}${valueMetric('Доплаты Ozon', money(row.ozon_subsidy_cents))}${valueMetric('Удержания Ozon', money(row.fees_cents))}${valueMetric('Выручка магазина', money(BigInt(row.revenue_cents) - BigInt(row.fees_cents)))}${valueMetric('Средние удержания на завершённую ед.', money(average))}</dl>`)}
+        ${section('finance', 'Продажи и удержания', `<dl class="metrics">${valueMetric('Заказано', quantity(row.ordered))}${valueMetric('Выкуплено', quantity(row.redeemed))}${valueMetric('Возвращено', quantity(row.returned))}${valueMetric('Выручка Ozon с учётом возвратов', money(row.revenue_cents))}${valueMetric('Оплата покупателей', money(row.buyer_paid_cents))}${valueMetric('Доплаты Ozon', money(row.ozon_subsidy_cents))}${valueMetric('Удержания Ozon', money(row.fees_cents))}
+        ${row.supply_units ? valueMetric('Поставка · '+quantity(row.supply_units)+' шт.', money(row.supply_cents)) + valueMetric('Поставка / шт.',money(row.supply_unit_cents)) + valueMetric('На выкупленные FBO',money(row.supply_sold_cents)) + valueMetric('Себестоимость с поставкой',money(row.cost_cents == null ? null : row.cost_cents + row.supply_unit_cents)) : '<div>Нет данных о поставках за период</div>'}
+        ${row.other_cents ? valueMetric('Прочие расходы',money(row.other_cents)) : ''}${valueMetric('Выручка магазина', money(BigInt(row.revenue_cents) - BigInt(row.fees_cents)))}${valueMetric('Средние удержания на завершённую ед.', money(average))}</dl>`)}
         ${section('cost', 'Себестоимость', `<button class="cost-button" data-cost="${row.product_id}"${states.profit.busy || savingCost ? ' disabled' : ''}><span>Себестоимость: <strong>${row.cost_cents == null ? 'не задана' : money(row.cost_cents)}</strong></span><span>Изменить ↗</span></button><p class="hint">Порог стоимости: <strong>${money(threshold)}</strong></p><button class="cost-button" data-target="${row.product_id}"><span>Желаемая прибыль / шт.: <strong>${money(effectiveTarget(globalTarget,targetOverrides,row.product_id))}</strong> · ${Object.hasOwn(targetOverrides,row.product_id) ? 'индивидуальная' : 'общая'}</span><span>Изменить ↗</span></button>${minimumMarkup(row, target)}`)}
         ${section('orders', 'Заказы', ordersMarkup(row))}
       </div>
@@ -316,6 +348,7 @@ function syncControls() {
   }
   $('sales-calendar').disabled = states.forecast.busy || savingCost;
   syncPeriod();
+  document.querySelectorAll('[data-expense]').forEach(el => {el.disabled = savingCost || states.profit.busy;});
   document.querySelectorAll('[data-cost]').forEach(el => {el.disabled = savingCost || states.profit.busy;});
 }
 function currentRange() {
@@ -458,7 +491,7 @@ $('recent-form').addEventListener('submit', async event => {
     if (run !== recentRequest) return;
     const p = data.profitability;
     const finance = p
-      ? `<h3>Рентабельность последних заказов</h3><p>Начисления по ${quantity(p.orders_with_accruals)} из ${quantity(data.orders.length)} отправлений</p><p>Выкуплено ${quantity(p.redeemed)} · возвращено ${quantity(p.returned)}</p><p>Выручка ${money(p.revenue_cents)} · удержания ${money(p.fees_cents)}</p><p>Средние удержания на завершённую ед. ${money(p.average_fee_basis === "completed_units" ? p.average_fee_cents : null)}</p><p><strong>${p.profit_cents == null ? 'Задайте себестоимость для расчёта прибыли' : 'Прибыль ' + money(p.profit_cents)}</strong>${p.margin_percent == null ? '' : ' · маржа ' + escape(p.margin_percent) + '%'}</p>`
+      ? `<h3>Рентабельность последних заказов</h3><p>Начисления по ${quantity(p.orders_with_accruals)} из ${quantity(data.orders.length)} отправлений</p><p>Выкуплено ${quantity(p.redeemed)} · возвращено ${quantity(p.returned)}</p><p>Выручка ${money(p.revenue_cents)} · удержания ${money(p.fees_cents)}</p>${p.supply_sold_cents != null ? `<p>Поставка · ${money(p.supply_sold_cents)}</p>` : ''}<p>Средние удержания на завершённую ед. ${money(p.average_fee_basis === "completed_units" ? p.average_fee_cents : null)}</p><p><strong>${p.profit_cents == null ? 'Задайте себестоимость для расчёта прибыли' : 'Прибыль ' + money(p.profit_cents)}</strong>${p.margin_percent == null ? '' : ' · маржа ' + escape(p.margin_percent) + '%'}</p>`
       : data.orders.length ? `<p>${escape(data.finance_warning || 'Начисления по этим заказам пока не найдены')}</p>` : '';
     results.innerHTML = `<p>${data.orders.length ? `Найдено ${data.orders.length} из ${limit}` : 'Заказы не найдены'} · история с ${escape(data.searched_from)}</p>` +
       (data.used_earlier_orders ? "<p>По последним заказам начислений пока нет. Использованы более ранние.</p>" : "") + finance +

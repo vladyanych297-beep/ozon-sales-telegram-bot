@@ -1,4 +1,4 @@
-"""Order/SKU profitability. Never allocate unbound marketplace fees."""
+"""Order/SKU profitability. Store shared costs and explicit expense assignments."""
 from __future__ import annotations
 
 import asyncio
@@ -27,6 +27,13 @@ def money_cents(value) -> int:
         raise OzonApiError("Некорректная денежная сумма Ozon") from exc
 
 
+class ExpenseLink(BaseModel):
+    date_from: date
+    date_to: date
+    accrual_id: str = Field(min_length=1, max_length=100)
+    product_id: str = Field(max_length=80, pattern=r"^[0-9]*$")
+
+
 class CostInput(BaseModel):
     product_id: str = Field(min_length=1, max_length=80, pattern=r"^[0-9]+$")
     cost_cents: int = Field(strict=True, ge=0, le=100_000_000_000)
@@ -37,6 +44,7 @@ class CostStore:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS expense_links (accrual_id TEXT PRIMARY KEY, product_id TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS costs (product_id TEXT PRIMARY KEY, cents INTEGER NOT NULL)")
 
     @contextmanager

@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from ozon_sales_bot.ozon import OzonApiError
 
+from .inbound import allocate, apply_assignments
 from .profitability import parse_accruals, rubles, unbound_expenses
 
 BASIS = "order_cash_v2"
@@ -389,6 +390,26 @@ async def recent_product_orders(service, product_id, before, limit):
                 bases = await recent_price_bases(service, product, rows, accruals, posting_groups)
             except OzonApiError as exc:
                 price_warning = str(exc)
+        if summary is not None:
+            with service.store.connect() as db:
+                saved = db.execute("SELECT payload FROM reports WHERE period LIKE ? ORDER BY "
+                                   "json_extract(payload,'$.fetched_at') DESC LIMIT 1",
+                                   (f"{BASIS}:{before}/%",)).fetchone()
+            source = next((r for r in json.loads(saved[0])["rows"] if r["product_id"] == product_id), None) if saved else None
+            if source and source.get("supply_units"):
+                for basis in bases:
+                    if basis["scheme"] == "FBO":
+                        basis.update(overhead_units=source["supply_units"], overhead_cents=source["supply_cents"])
+                fbo = {r["posting_number"] for r in rows if r["scheme"] == "FBO"}
+                units = sum(a.redeemed - a.returned for a in accruals if a.posting in fbo)
+                charge = int((Decimal(source["supply_cents"]) * units / source["supply_units"]).quantize(
+                    Decimal(1), rounding=ROUND_HALF_UP))
+                summary["supply_sold_cents"] = charge
+                if summary["profit_cents"] is not None:
+                    summary["profit_cents"] -= charge
+                    if summary["revenue_cents"] > 0:
+                        summary["margin_percent"] = str((Decimal(summary["profit_cents"]) * 100 /
+                            summary["revenue_cents"]).quantize(Decimal(".01"), rounding=ROUND_HALF_UP))
     return {"orders": rows, "searched_from": str(min(before, end + timedelta(days=1))),
             "before": str(before), "timezone": service.settings.timezone,
             "profitability": summary, "finance_warning": finance_warning,
@@ -405,6 +426,7 @@ async def order_report(service, date_from, date_to, refresh, full_reload=False):
 
     def render(data, stale=False, warning=None):
         result = json.loads(json.dumps(data))
+        apply_assignments(service.store, result)
         costs = service.store.all()
         for r in result["rows"]:
             r.pop("minimum_price_excluded", None)
@@ -415,6 +437,7 @@ async def order_report(service, date_from, date_to, refresh, full_reload=False):
                 None
                 if cost is None
                 else r["revenue_cents"] - r["fees_cents"] - cost * (r["redeemed"] - r["returned"])
+                - r.get("supply_sold_cents", 0) - r.get("other_cents", 0)
             )
             r.update(
                 cost_cents=cost,
@@ -448,6 +471,8 @@ async def order_report(service, date_from, date_to, refresh, full_reload=False):
                 start = end + timedelta(days=1)
             orders, _metadata = quantities(postings)
             pricing_entries = []
+            general_entries = []
+            expense_orders = {number: set(items) for number, items in orders.items()}
             if any(s not in by_sku for q in orders.values() for s in q):
                 raise OzonApiError("Ozon: SKU заказа отсутствует в каталоге")
             details = order_details(products, orders, _metadata)
@@ -503,13 +528,22 @@ async def order_report(service, date_from, date_to, refresh, full_reload=False):
                         cursor = nxt
                     else:
                         raise OzonApiError("Ozon: превышен предел страниц начислений")
-                # Forward price uses only completed order/SKU cohorts. General
-                # CrossDock costs use the selected period, never later days.
-                pricing_entries.extend(e for e in entries if
-                    (_metadata.get(e.get('unit_number'), {}).get('status') == 'delivered')
-                    or (not e.get('unit_number') and day <= date_to and e.get('non_item_fee')))
+                # Inbound costs are applied per product after the sales basis is calculated.
+                pricing_entries.extend(e for e in entries if e.get("posting") and
+                                       _metadata.get(e.get("unit_number"), {}).get("status") == "delivered")
                 values, count = cash_day(entries, orders, by_posting=by_posting)
                 extra = unbound_expenses(entries, names) if day <= date_to else {}
+                if day <= date_to:
+                    for entry in entries:
+                        if entry.get("accrued_category") == "NON_ITEM":
+                            general_entries.append((str(day), entry))
+                        number = entry.get("unit_number")
+                        if number and number not in orders and entry.get("posting"):
+                            # Fees may arrive after an earlier order. Resolve its SKU without
+                            # adding that order to the selected sales cohort.
+                            expense_orders.setdefault(number, set()).update(
+                                str(item.get("sku")) for item in entry["posting"].get("products") or []
+                            )
                 if not reusable:
                     with service.store.connect() as db:
                         db.execute(
@@ -573,7 +607,10 @@ async def order_report(service, date_from, date_to, refresh, full_reload=False):
                 price_warning = 'Минимальная цена недоступна: ' + str(exc)
             for row in rows:
                 row['minimum_price_bases'] = bases.get(row['product_id'], [])
+            manual = await allocate(service, rows, general_entries, types, names, expense_orders,
+                                    _metadata, by_posting, products, full_reload)
             data = {
+                "manual_expenses": manual,
                 "minimum_price_warning": price_warning,
                 "accounting_basis": BASIS,
                 "average_fee_basis": "completed_units",

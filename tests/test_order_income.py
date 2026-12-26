@@ -187,3 +187,27 @@ def test_average_fee_uses_only_redeemed_and_cancelled_units():
     assert (fees, units) == (15002, 5)
     assert average_fee(fees, units) == 3000
     assert average_fee(0, 0) is None
+
+
+@pytest.mark.asyncio
+async def test_inbound_weights_and_expense_matching(monkeypatch):
+    from types import SimpleNamespace
+    from ozon_forecast.inbound import allocate, split_amount
+
+    assert split_amount(-101, {"a": 1, "b": 1}) == {"a": -51, "b": -50}
+    products = [Product(pid, pid, pid, frozenset({pid})) for pid in ("1", "2")]
+    rows = [dict(product_id=p.product_id, minimum_price_bases=[dict(scheme="FBO")]) for p in products]
+    kinds = ["CrossDock", "SupplyInbound", "PenaltyFeeShipmentTimeExceeded", "AcceleratedReviewCollection"]
+    types = {"accrual_types": [dict(id=i, name=k) for i,k in enumerate(kinds)]}
+    entries = [("2026-12-01", dict(accrual_id=str(i), accrued_category="NON_ITEM",
+                unit_number=number, total_amount=m(-amount), non_item_fee=dict(type_id=i,accrued=m(-amount))))
+               for i,(number,amount) in enumerate([("a",100),("a",30),("old",5),("",7)])]
+    monkeypatch.setattr("ozon_forecast.inbound.supplies", AsyncMock(return_value={
+        "a": [("1",2,1),("2",1,3)]}))
+    pending = await allocate(SimpleNamespace(),rows,entries,types,{},{"old":{"2"}},
+                             {"sale":{"scheme":"FBO"}},{("sale","1"):[0,2,1]},products,False)
+    assert [r["supply_cents"] for r in rows] == [6000,7000]
+    assert rows[0]["supply_units"] == 2 and rows[0]["supply_sold_cents"] == 3000
+    assert rows[1]["other_cents"] == 500
+    assert rows[0]["minimum_price_bases"][0]["overhead_units"] == 2
+    assert [item["amount_cents"] for item in pending] == [700]

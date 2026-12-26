@@ -124,3 +124,11 @@ test('whole-ruble fields reject fractions while retaining precision for saved am
   assert.equal(parseCost('128.50'), 12850);
   assert.equal(wholeRublesInput(null), '');
 });
+
+test('FBO inbound allocation changes product profit without charging overhead twice', () => {
+  const row = {cost_cents:10000, revenue_cents:50000, fees_cents:15000, redeemed:2, returned:1,
+    supply_sold_cents:1500, other_cents:300};
+  const report = {rows:[row], expenses_complete:true, unbound_expenses_cents:5000, unbound_expenses:[]};
+  assert.equal(rowProfit(row),23200n);
+  assert.equal(profitSummary(report).total,20000n);
+});
