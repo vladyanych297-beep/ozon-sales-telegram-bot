@@ -30,7 +30,40 @@ function reportMeta(kind) {
   return `<div class="report-meta"><strong>${kind === 'forecast' ? 'Продажи' : 'Отчёт'}: ${dateLabel(from)} — ${dateLabel(to)}</strong>${kind === 'forecast' ? ` · прогноз ${quantity(r.period_days)} дн.` : ''}<br>Данные получены ${escape(timestamp(r.fetched_at, r.timezone))} · ${escape(r.timezone)}${stale ? '<div class="notice warning">Сохранённый отчёт. Свежесть данных не подтверждена — нажмите «Обновить» при наличии сети.</div>' : ''}${r.warning ? `<div class="notice warning">${escape(r.warning)}</div>` : ''}${r.cost_saved_at ? `<br>Себестоимость сохранена ${escape(timestamp(r.cost_saved_at, r.timezone))}.` : ''}</div>`;
 }
 function empty(title, text) { return `<div class="empty"><strong>${escape(title)}</strong>${escape(text)}</div>`; }
+function renderAnalytics() {
+  const panel = $('analytics-panel');
+  const report = states.forecast.report;
+  if (!report) {
+    panel.innerHTML = empty('Продажи по кластерам', 'Обновите данные в плане поставок.');
+    return;
+  }
+  const groups = new Map();
+  let total = 0;
+  for (const row of report.rows) {
+    for (const {name, sales} of row.clusters ?? []) {
+      if (!sales) continue;
+      if (!groups.has(name)) groups.set(name, {name, units:0, products:[]});
+      const group = groups.get(name);
+      group.products.push({row, sales});
+      group.units += sales;
+      total += sales;
+    }
+  }
+  const cards = [...groups.values()].sort((a,b) => b.units - a.units).map(group => {
+    const share = (100 * group.units / total).toLocaleString('ru', {maximumFractionDigits:1});
+    const lines = group.products.sort((a,b) => b.sales - a.sales).map(({row,sales}) =>
+      `<p><strong>${quantity(sales)} шт.</strong> · ${escape(row.offer_id)} · ${escape(row.name)}</p>`);
+    return `<details class="product"><summary><div><h3>${escape(group.name)} ▾</h3>
+      <progress style="width:100%" value="${group.units}" max="${total}"></progress></div>
+      <div class="product-aside"><strong>${quantity(group.units)} шт.</strong><small>${share} %</small></div></summary>
+      <div class="product-body">${lines.join('')}</div></details>`;
+  });
+  panel.innerHTML = `<div class="page-heading"><h1>Продажи по кластерам</h1>
+    <p>FBO + FBS · ${quantity(total)} шт.</p></div>${reportMeta('forecast')}
+    <div class="product-list">${cards.join('')}</div>`;
+}
 function renderForecast() {
+  if (!$('analytics-panel').hidden) renderAnalytics();
   const {report:r} = states.forecast;
   $('forecast-tools').hidden = !r;
   if (!r) {
@@ -446,7 +479,9 @@ document.querySelectorAll('[data-tab]').forEach(button => button.addEventListene
   const tab = button.dataset.tab;
   document.querySelectorAll('[data-tab]').forEach(el => { if (el === button) el.setAttribute('aria-current','page'); else el.removeAttribute('aria-current'); });
   $('forecast-panel').hidden = tab !== 'forecast'; $('profit-panel').hidden = tab !== 'profit';
-  document.title = `${tab === 'forecast' ? 'План поставок' : 'Рентабельность'} · VaraneZ`;
+  $('analytics-panel').hidden = tab !== 'analytics';
+  if (tab === 'analytics') renderAnalytics();
+  document.title = `${button.textContent} · VaraneZ`;
 }));
 $('forecast-search').addEventListener('input',renderForecastList);
 $('supply-only').addEventListener('change',renderForecastList);

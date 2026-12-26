@@ -71,6 +71,19 @@ def product_total(page: dict, *, required: bool = True) -> int | None:
     return None
 
 
+def is_cancelled_posting(posting: dict) -> bool:
+    for field in ("status", "status_alias", "substatus"):
+        status = str(posting.get(field) or "").lower()
+        if "cancel" in status or "отмен" in status:
+            return True
+    cancellation = posting.get("cancellation")
+    sources = [posting]
+    if isinstance(cancellation, dict):
+        sources.append(cancellation)
+    return any(str(source.get("cancel_reason_id") or "0").strip().isdigit()
+               and int(source.get("cancel_reason_id") or 0) > 0 for source in sources)
+
+
 class ForecastOzonClient(OzonClient):
     """Only list/read requests; no stock changes or supply creation."""
 
@@ -104,9 +117,7 @@ class ForecastOzonClient(OzonClient):
         totals: dict[tuple[str, str], tuple[str, int]] = {}
         for postings in (fbo, fbs):
             for posting in postings:
-                status = str(posting.get("status") or "").lower()
-                alias = str(posting.get("status_alias") or "").lower()
-                if "cancel" in status or "cancel" in alias:
+                if is_cancelled_posting(posting):
                     continue
                 financial = posting.get("financial_data") or {}
                 if not isinstance(financial, dict):
@@ -250,10 +261,7 @@ class ForecastOzonClient(OzonClient):
         for posting in postings:
             if not isinstance(posting, dict):
                 raise OzonApiError("Неизвестный формат отправления")
-            if any(
-                "cancel" in str(posting.get(field, "")).lower()
-                for field in ("status", "status_alias")
-            ):
+            if is_cancelled_posting(posting):
                 continue
             products = posting.get("products")
             if not isinstance(products, list):

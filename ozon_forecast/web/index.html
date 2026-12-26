@@ -47,12 +47,14 @@
     </header>
     <nav class="tabs" aria-label="Разделы">
       <button data-tab="forecast" aria-current="page">План поставок</button>
+      <button data-tab="analytics">Кластеры</button>
       <button data-tab="profit">Рентабельность</button>
     </nav>
     <div id="offline" class="notice warning" hidden>Нет подключения. Доступен последний сохранённый отчёт.</div>
     <div id="storage-warning" class="notice warning" hidden></div>
     <div id="sw-update" class="notice" hidden>Доступна новая версия интерфейса. <button id="sw-apply" class="text-button">Установить</button></div>
     <main>
+      <section id="analytics-panel" hidden></section>
       <section id="forecast-panel" aria-labelledby="forecast-heading">
         <div class="page-heading"><h1 id="forecast-heading">План поставок</h1></div>
         <form id="forecast-form" class="panel controls">

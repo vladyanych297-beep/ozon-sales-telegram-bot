@@ -144,8 +144,11 @@ async def test_sales_use_destination_cluster_for_fbo_and_fbs():
         {"status": "delivered", "financial_data": {"cluster_to": "Казань"},
          "products": [{"sku": 10, "quantity": 2}]},
         {"status": "cancelled", "products": [{"sku": 10, "quantity": 99}]},
+        {"substatus": "posting_canceled", "products": [{"sku": 10, "quantity": 99}]},
+        {"cancel_reason_id": 5, "products": [{"sku": 10, "quantity": 99}]},
     ])
     client._get_fbs_postings = AsyncMock(return_value=[
+        {"cancellation": {"cancel_reason_id": "8"}, "products": [{"sku": 10, "quantity": 99}]},
         {"posting_number": "fbs-1", "status": "delivered", "financial_data": {"cluster_from": "Москва", "cluster_to": "Казань"},
          "products": [{"sku": 10, "quantity": 4}]},
     ])
@@ -662,8 +665,8 @@ def test_public_update_metadata_and_apk(tmp_path):
         info = http.get("/api/v1/update")
         assert info.status_code == 200
         assert info.json() == {
-            "version_code": 62,
-            "version_name": "0.8.26",
+            "version_code": 63,
+            "version_name": "0.8.27",
             "size_bytes": len(b"signed-apk-test"),
             "sha256": hashlib.sha256(b"signed-apk-test").hexdigest(),
         }

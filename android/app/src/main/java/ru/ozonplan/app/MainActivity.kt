@@ -116,6 +116,52 @@ fun ForecastScreen(model: ForecastViewModel = viewModel()) {
         }
     }
     val screenState = rememberSaveableStateHolder()
+    var analytics by rememberSaveable { mutableStateOf(false) }
+    if (analytics) {
+        androidx.activity.compose.BackHandler { analytics = false }
+        val report = state.report
+        val groups = remember(report) {
+            report?.rows.orEmpty().flatMap { row ->
+                row.clusters.filter { it.sales > 0 }.map { cluster ->
+                    Triple(cluster.name, row.offerId + " · " + row.name, cluster.sales)
+                }
+            }.groupBy { it.first }.entries.sortedByDescending { group -> group.value.sumOf { it.third } }
+        }
+        val total = groups.sumOf { group -> group.value.sumOf { it.third } }
+        Scaffold(containerColor = Canvas) { padding ->
+            LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item {
+                    TextButton(onClick = { analytics = false }) { Text("← План поставок") }
+                    Text("Продажи по кластерам", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    if (report == null) {
+                        Text("Обновите данные в плане поставок")
+                    } else {
+                        Text("${dateLabel(report.dateFrom)} — ${dateLabel(report.dateTo)} · FBO + FBS", color = Muted)
+                        Text("Всего продано · ${formatQuantity(total)} шт.", fontWeight = FontWeight.Bold)
+                        if (report.stale || state.cachedReport) Notice("Сохранённые данные")
+                    }
+                }
+                items(groups, key = { it.key }) { group ->
+                    val count = group.value.sumOf { it.third }
+                    var open by rememberSaveable { mutableStateOf(false) }
+                    Surface(onClick = { open = !open }, shape = RoundedCornerShape(16.dp), color = Color.White) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                            Text(group.key + if (open) " ▴" else " ▾", fontWeight = FontWeight.Bold)
+                            Text("${formatQuantity(count)} шт. · %.1f %%".format(count * 100.0 / total), color = Blue)
+                            LinearProgressIndicator(progress = { count.toFloat() / total },
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                            if (open) group.value.sortedByDescending { it.third }.forEach { product ->
+                                Text("${formatQuantity(product.third)} шт. · ${product.second}", fontSize = 14.sp,
+                                    modifier = Modifier.padding(vertical = 6.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     if (prices || profitability) {
         val profitModel: ProfitabilityViewModel = viewModel()
         if (prices) {
@@ -149,6 +195,7 @@ fun ForecastScreen(model: ForecastViewModel = viewModel()) {
                             }
                             TextButton(onClick = { settings = true }) { Text("Сервер") }
                         }
+                        TextButton(onClick = { analytics = true }) { Text("Продажи по кластерам →") }
                         TextButton(onClick = { profitability = true }, enabled = state.server.isNotBlank()) { Text("Рентабельность →") }
                         TextButton(onClick = { prices = true }, enabled = state.server.isNotBlank()) { Text("Управление ценами →") }
                         if (state.server.isBlank()) {
